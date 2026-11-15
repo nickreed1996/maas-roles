@@ -1,0 +1,45 @@
+#!/bin/bash
+# Usage: ./deploy-role <hostname> <role> [series]
+set -euo pipefail
+cd "$(dirname "$0")"
+
+MAAS_HOST=nick@192.168.50.91   # MAAS VM (change after it gets a fixed address)
+MAAS_PROFILE=admin
+
+HOST=${1:?usage: deploy-role <hostname> <role> [series]}
+ROLE=${2:?usage: deploy-role <hostname> <role> [series]}
+SERIES=${3:-noble}
+
+[ -f "roles/$ROLE/setup.sh" ] || { echo "No role: roles/$ROLE/setup.sh"; exit 1; }
+
+maas() { ssh "$MAAS_HOST" maas "$MAAS_PROFILE" "$@"; }
+
+./publish
+
+ID=$(maas machines read hostname="$HOST" | jq -r '.[0].system_id // empty')
+[ -n "$ID" ] || { echo "No machine: $HOST"; exit 1; }
+STATUS=$(maas machine read "$ID" | jq -r .status_name)
+echo "$HOST ($ID) is $STATUS"
+
+if [ "$STATUS" != "Ready" ]; then
+  read -rp "Release $HOST and deploy it as '$ROLE'? [y/N] " ok
+  [ "$ok" = "y" ] || exit 1
+  maas machine release "$ID" >/dev/null
+  echo -n "Waiting for Ready"
+  for i in $(seq 1 60); do
+    [ "$(maas machine read "$ID" | jq -r .status_name)" = "Ready" ] && break
+    echo -n "."; sleep 10
+  done
+  echo
+  [ "$(maas machine read "$ID" | jq -r .status_name)" = "Ready" ] || { echo "Not Ready after 10 min"; exit 1; }
+fi
+
+for t in $(maas machine read "$ID" | jq -r '.tag_names[] | select(startswith("role-"))'); do
+  maas tag update-nodes "$t" remove="$ID" >/dev/null
+done
+maas tags create name="role-$ROLE" >/dev/null 2>&1 || true
+maas tag update-nodes "role-$ROLE" add="$ID" >/dev/null
+
+USERDATA=$(sed "s/__ROLE__/$ROLE/" bootstrap.yaml | base64 -w0)
+maas machine deploy "$ID" distro_series="$SERIES" user_data="$USERDATA" >/dev/null
+echo "Deploying $HOST as '$ROLE' ($SERIES). Watch it in the MAAS UI."
