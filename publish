@@ -1,0 +1,7 @@
+#!/bin/bash
+# Copy this repository to the NAS share (except .git).
+set -euo pipefail
+cd "$(dirname "$0")"
+rsync -rlt --delete --exclude .git --chmod=D2775,F664 \
+  ./ dev@192.168.50.99:/mnt/network-archive-18TB/maas-deploy/
+echo "Published."

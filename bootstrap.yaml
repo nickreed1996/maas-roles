@@ -1,0 +1,11 @@
+#cloud-config
+package_update: true
+packages: [nfs-common, rsync, git]
+write_files:
+  - path: /etc/homelab/deploy.env
+    content: |
+      ROLE=__ROLE__
+      DEPLOY_SRC=10.10.10.5:/mnt/network-archive-18TB/maas-deploy
+runcmd:
+  - [bash, -c, '. /etc/homelab/deploy.env && mkdir -p /mnt/deploy && mount -t nfs -o ro,vers=4 "$DEPLOY_SRC" /mnt/deploy']
+  - [bash, -c, 'set -o pipefail; . /etc/homelab/deploy.env; for r in common "$ROLE"; do bash /mnt/deploy/roles/$r/setup.sh 2>&1 | tee -a /var/log/role-setup.log || exit 1; done']
