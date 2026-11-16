@@ -1,0 +1,26 @@
+#!/bin/bash
+# Build the poker server and put a release in releases/poker/<commit>/, with 'current' pointing to it.
+# Usage: roles/poker/make-release [path to the battle-bots-poker repository]
+# releases/ is not in git (binaries). ./publish copies it to the share. Run this before deploy-role.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+SRC=${1:-$HOME/src/battle-bots-poker}
+KEEP=3   # releases to keep
+
+[ -z "$(git -C "$SRC" status --porcelain)" ] || { echo "Uncommitted changes in $SRC. Commit first."; exit 1; }
+VERSION=$(git -C "$SRC" rev-parse --short HEAD)
+
+cmake -S "$SRC" -B "$SRC/build-rel" -G Ninja -DCMAKE_BUILD_TYPE=Release -Wno-dev > /dev/null
+cmake --build "$SRC/build-rel" --target poker_server poker_admin | tail -1
+
+OUT=releases/poker/$VERSION
+mkdir -p "$OUT"
+cp "$SRC/build-rel/poker_server" "$SRC/build-rel/poker_admin" "$SRC/deploy/word-list.txt" \
+   "$SRC/deploy/poker-server.service" "$OUT/"
+echo "$VERSION" > "$OUT/VERSION"
+ln -sfn "$VERSION" releases/poker/current
+
+# Remove old releases (never the current one).
+ls -1dt releases/poker/*/ | grep -v "/$VERSION/" | tail -n +"$KEEP" | xargs -r rm -rf
+echo "Release $VERSION is current:"
+ls -l releases/poker/
