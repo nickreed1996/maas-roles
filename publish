@@ -1,7 +1,8 @@
 #!/bin/bash
-# Copy this repository to the NAS share (except .git).
+# Copy this repository to the NAS share (except .git). Files that git ignores (releases/) are copied too.
 set -euo pipefail
 cd "$(dirname "$0")"
+NAS_HOST=${NAS_HOST:-nas}   # SSH alias on the Claude Code VM: dev@10.10.10.5
 rsync -rltp --omit-dir-times --delete --exclude .git --chmod=D2775,F664 \
-  ./ dev@192.168.50.99:/mnt/network-archive-18TB/maas-deploy/
+  ./ "$NAS_HOST":/mnt/network-archive-18TB/maas-deploy/
 echo "Published."
