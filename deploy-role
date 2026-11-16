@@ -17,9 +17,9 @@ case " $ALLOWED_HOSTS " in *" $HOST "*) ;; *) echo "Not allowed: $HOST"; exit 1;
 # The share must match a commit: stop when there are changes that are not committed.
 [ -z "$(git status --porcelain)" ] || { echo "Uncommitted changes. Commit first:"; git status --short; exit 1; }
 
-maas() { ssh "$MAAS_HOST" maas "$MAAS_PROFILE" "$@"; }
+maas() { ssh -n "$MAAS_HOST" maas "$MAAS_PROFILE" "$@"; }
 
-./publish
+./publish < /dev/null
 
 ID=$(maas machines read hostname="$HOST" | jq -r '.[0].system_id // empty')
 [ -n "$ID" ] || { echo "No machine: $HOST"; exit 1; }
