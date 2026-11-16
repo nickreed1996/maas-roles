@@ -1,0 +1,60 @@
+#!/bin/bash
+# Usage: ./update-role [-n] <hostname>
+# Run the role of a machine again, on the machine as it is: no release, no deployment, nothing is
+# erased. Use it to install a new release or a changed setup.sh in seconds.
+#   -n   check only: publish, connect, show what would run. Change nothing on the machine.
+# The role is the one the machine was deployed with (/etc/homelab/deploy.env). To give a machine a
+# different role, use deploy-role.
+# Needs: SSH from here to ubuntu@<machine>. MAAS installs the SSH keys of your MAAS user at each
+# deployment, so the key of this VM must be on the "SSH keys" page of that user.
+# A role must be safe to run more than one time. It can restart its service (poker: a restart
+# cancels and refunds the tournaments that are running).
+set -euo pipefail
+cd "$(dirname "$0")"
+
+MAAS_HOST=${MAAS_HOST:-maas}   # SSH alias on the Claude Code VM: nick@10.10.10.2
+MAAS_PROFILE=admin
+# The same list as in deploy-role. Never compute-machine-00.
+ALLOWED_HOSTS="thinkcenter-01 thinkcenter-02 thinkcenter-03"
+
+CHECK=0
+if [ "${1:-}" = "-n" ]; then CHECK=1; shift; fi
+HOST=${1:?usage: update-role [-n] <hostname>}
+
+case " $ALLOWED_HOSTS " in *" $HOST "*) ;; *) echo "Not allowed: $HOST"; exit 1;; esac
+# The share must match a commit: stop when there are changes that are not committed.
+[ -z "$(git status --porcelain)" ] || { echo "Uncommitted changes. Commit first:"; git status --short; exit 1; }
+
+maas() { ssh -n "$MAAS_HOST" maas "$MAAS_PROFILE" "$@"; }
+
+INFO=$(maas machines read hostname="$HOST" | jq '.[0] // empty')
+[ -n "$INFO" ] || { echo "No machine: $HOST"; exit 1; }
+STATUS=$(jq -r .status_name <<<"$INFO")
+IP=$(jq -r '.ip_addresses[0] // empty' <<<"$INFO")
+[ "$STATUS" = "Deployed" ] || { echo "$HOST is '$STATUS', not Deployed. Use deploy-role."; exit 1; }
+[ -n "$IP" ] || { echo "MAAS has no address for $HOST"; exit 1; }
+
+# No options that skip the host key check: a wrong key must stop the update.
+remote() { ssh -n -o BatchMode=yes -o ConnectTimeout=10 "ubuntu@$IP" "$@"; }
+
+ROLE=$(remote '. /etc/homelab/deploy.env && echo "$ROLE"') \
+  || { echo "No SSH to ubuntu@$IP. Is the key of this VM in your MAAS user (SSH keys)?"; exit 1; }
+[ -f "roles/$ROLE/setup.sh" ] || { echo "$HOST has role '$ROLE', but there is no roles/$ROLE/setup.sh"; exit 1; }
+echo "$HOST ($IP) has role '$ROLE'"
+
+./publish < /dev/null
+
+# The share is mounted at the first boot only: mount it again when a restart removed it.
+remote 'set -e; . /etc/homelab/deploy.env
+  mountpoint -q /mnt/deploy || { sudo mkdir -p /mnt/deploy; sudo mount -t nfs -o ro,vers=4 "$DEPLOY_SRC" /mnt/deploy; }
+  test -f "/mnt/deploy/roles/$ROLE/setup.sh"'
+
+if [ "$CHECK" = 1 ]; then
+  echo "Check only. This would run on $HOST: bash /mnt/deploy/roles/$ROLE/setup.sh"
+  exit 0
+fi
+
+remote "set -o pipefail; echo '[update-role] $(git rev-parse --short HEAD) '\$(date -Is) | sudo tee -a /var/log/role-setup.log >/dev/null
+  sudo bash /mnt/deploy/roles/$ROLE/setup.sh 2>&1 | sudo tee -a /var/log/role-setup.log" \
+  || { echo "The role FAILED on $HOST. See /var/log/role-setup.log on the machine."; exit 1; }
+echo "Updated $HOST (role '$ROLE'). Nothing was erased."
