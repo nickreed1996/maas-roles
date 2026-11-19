@@ -9,6 +9,9 @@ set -euo pipefail
 # name (no password), open practice tables, and make tournaments. Set DEV_MODE=0 for a real
 # server: then players register with an email and a password.
 DEV_MODE=1
+# The production server: players register with an email and a password. Every other machine is a
+# development server.
+case "$(hostname)" in thinkcenter-01) DEV_MODE=0 ;; esac
 PORT=18080
 # ----------------------------------------------------------------------------------------------
 
