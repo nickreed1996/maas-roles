@@ -1,0 +1,26 @@
+#!/bin/bash
+# Build the evolution tool and put a release in releases/evolve/<commit>/, with 'current' pointing to it.
+# Usage: roles/evolve/make-release [path to the battle-bots-poker repository]
+# releases/ is not in git (binaries). ./publish copies it to the share. Then: ./update-role <host>.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+SRC=${1:-$HOME/src/battle-bots-poker}
+KEEP=3   # releases to keep
+
+[ -z "$(git -C "$SRC" status --porcelain)" ] || { echo "Uncommitted changes in $SRC. Commit first."; exit 1; }
+VERSION=$(git -C "$SRC" rev-parse --short HEAD)
+
+cmake -S "$SRC" -B "$SRC/build-rel" -G Ninja -DCMAKE_BUILD_TYPE=Release -Wno-dev > /dev/null
+cmake --build "$SRC/build-rel" --target poker_evolve | tail -1
+
+OUT=releases/evolve/$VERSION
+mkdir -p "$OUT"
+cp "$SRC/build-rel/poker_evolve" "$SRC/deploy/evolve/evolve-loop" "$SRC/deploy/evolve/evolve-status" \
+   "$SRC/deploy/evolve/poker-evolve.service" "$SRC/scripts/theory_report.py" "$OUT/"
+echo "$VERSION" > "$OUT/VERSION"
+ln -sfn "$VERSION" releases/evolve/current
+
+# Remove old releases (never the current one).
+ls -1dt releases/evolve/*/ | grep -v "/$VERSION/" | tail -n +"$KEEP" | xargs -r rm -rf
+echo "Release $VERSION is current:"
+ls -l releases/evolve/
