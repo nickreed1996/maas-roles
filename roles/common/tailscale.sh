@@ -82,6 +82,11 @@ systemctl restart tailscaled
 systemctl disable --now poker-tailscale-guard >/dev/null 2>&1 || true
 rm -f /etc/systemd/system/poker-tailscale-guard.service /etc/poker/tailscale-guard.nft
 
+# tailscaled needs a few seconds to connect after a restart: wait before saying whether it is signed in.
+for i in $(seq 1 15); do
+  [ "$(tailscale status --json 2>/dev/null | sed -n 's/.*"BackendState": *"\([A-Za-z]*\)".*/\1/p' | head -1)" = Starting ] || break
+  sleep 2
+done
 if tailscale status >/dev/null 2>&1; then
   echo "[tailscale] signed in as $(tailscale ip -4 2>/dev/null | head -1); ports open over Tailscale: $PORTS"
 else

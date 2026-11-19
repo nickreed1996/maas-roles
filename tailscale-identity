@@ -30,7 +30,13 @@ backend() { remote 'sudo tailscale status --json 2>/dev/null' 2>/dev/null | jq -
 
 case "$CMD" in
   save)
-    if [ "$(backend)" != Running ]; then echo "[tailscale] $HOST is not signed in: nothing to save"; exit 0; fi
+    # Right after a restart tailscaled says "Starting" for a few seconds.
+    for i in 1 2 3 4 5 6; do
+      NOW=$(backend)
+      [ "$NOW" = Starting ] || [ "$NOW" = NoState ] || break
+      sleep 5
+    done
+    if [ "$NOW" != Running ]; then echo "[tailscale] $HOST is not signed in: nothing to save"; exit 0; fi
     # Stop-free copy: the file is small and tailscaled writes it whole.
     remote "sudo cat $STATE" > "$FILE.new"
     [ -s "$FILE.new" ] || { rm -f "$FILE.new"; echo "[tailscale] could not read the identity of $HOST"; exit 1; }
