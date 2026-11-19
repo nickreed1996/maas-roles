@@ -11,7 +11,9 @@ set -euo pipefail
 DEV_MODE=1
 # The production server: players register with an email and a password. Every other machine is a
 # development server.
-case "$(hostname)" in thinkcenter-01) DEV_MODE=0 ;; esac
+# The production server also gets Tailscale, so the owner can share it with friends (tailscale.sh).
+TAILSCALE=0
+case "$(hostname)" in thinkcenter-01) DEV_MODE=0; TAILSCALE=1 ;; esac
 PORT=18080
 # ----------------------------------------------------------------------------------------------
 
@@ -42,6 +44,11 @@ sed -e "s/--port 18080/--port $PORT/" -e "/^ExecStart=/ s/\$/$DEV_FLAG/" \
 systemctl daemon-reload
 systemctl enable poker-server
 systemctl restart poker-server
+
+# Tailscale is not needed for the game on the home network: a failure is reported, not fatal.
+if [ "$TAILSCALE" = "1" ]; then
+  bash /mnt/deploy/roles/poker/tailscale.sh "$PORT" || echo "[poker] WARNING: the Tailscale setup failed; the game runs without it"
+fi
 
 # The server must answer before the role is done.
 for i in $(seq 1 20); do
