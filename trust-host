@@ -1,0 +1,60 @@
+#!/bin/bash
+# Usage: ./trust-host <hostname>
+# After a deployment a machine has a NEW SSH host key. This records it in known_hosts, but only when
+# the address answers from the network card that MAAS has on record for that machine (owner,
+# 2026-11-19: "check the mac id when a thinkcenter comes up"). It prints the key's fingerprint, so the
+# owner can compare it at the machine: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+#
+# What the check proves: the machine at that address is the registered hardware, not another device
+# that took the address by mistake. A MAC address can be forged by somebody already on this network, so
+# this is weaker than a fingerprint read at the machine; it is the owner's choice for the home network.
+# It only works from a machine on the same network segment as the target (the Claude Code VM is).
+# Later connections are checked against the recorded key as always.
+set -euo pipefail
+cd "$(dirname "$0")"
+MAAS_HOST=${MAAS_HOST:-maas}
+MAAS_PROFILE=admin
+ALLOWED_HOSTS="thinkcenter-01 thinkcenter-02 thinkcenter-03"   # the same list as deploy-role
+HOST=${1:?usage: trust-host <hostname>}
+case " $ALLOWED_HOSTS " in *" $HOST "*) ;; *) echo "Not allowed: $HOST"; exit 1;; esac
+
+INFO=$(ssh -n "$MAAS_HOST" maas "$MAAS_PROFILE" machines read hostname="$HOST" | jq '.[0] // empty')
+[ -n "$INFO" ] || { echo "No machine: $HOST"; exit 1; }
+[ "$(jq -r .status_name <<<"$INFO")" = "Deployed" ] || { echo "$HOST is not Deployed"; exit 1; }
+IP=$(jq -r '.ip_addresses[0] // empty' <<<"$INFO")
+[ -n "$IP" ] || { echo "MAAS has no address for $HOST"; exit 1; }
+MACS=$(jq -r '[.boot_interface.mac_address] + [.interface_set[]?.mac_address] | map(select(. != null) | ascii_downcase) | unique | .[]' <<<"$INFO")
+
+# Ask the address which network card answers for it: a fresh entry, not an old one.
+DEV=$(ip -4 route get "$IP" | sed -n 's/.* dev \([^ ]*\).*/\1/p')
+ip neigh get "$IP" dev "$DEV" >/dev/null 2>&1 && ip neigh show "$IP" dev "$DEV" | grep -q 'via' \
+  && { echo "$IP is not on this network segment: its MAC cannot be read from here"; exit 1; }
+SEEN=""
+for i in 1 2 3 4 5 6; do
+  ping -c1 -W2 "$IP" >/dev/null 2>&1 || true
+  SEEN=$(ip neigh show "$IP" dev "$DEV" | awk '$0 ~ /lladdr/ && $NF != "FAILED" {for (i = 1; i <= NF; i++) if ($i == "lladdr") print tolower($(i + 1))}')
+  [ -n "$SEEN" ] && break
+  sleep 5
+done
+[ -n "$SEEN" ] || { echo "$IP does not answer: no MAC seen"; exit 1; }
+if ! grep -qx "$SEEN" <<<"$MACS"; then
+  echo "REFUSED: $IP answers from $SEEN, but MAAS has $HOST as: $(echo $MACS)"
+  echo "The SSH host key was NOT recorded."
+  exit 1
+fi
+
+KEY=$(ssh-keyscan -t ed25519 -T 10 "$IP" 2>/dev/null || true)
+for i in 1 2 3 4 5 6; do
+  [ -n "$KEY" ] && break
+  sleep 10   # sshd may not be up yet right after the deployment
+  KEY=$(ssh-keyscan -t ed25519 -T 10 "$IP" 2>/dev/null || true)
+done
+[ -n "$KEY" ] || { echo "$IP offers no SSH host key yet"; exit 1; }
+# The same card must still answer after the key was read.
+AFTER=$(ip neigh show "$IP" dev "$DEV" | awk '{for (i = 1; i <= NF; i++) if ($i == "lladdr") print tolower($(i + 1))}')
+[ "$AFTER" = "$SEEN" ] || { echo "REFUSED: the MAC of $IP changed while reading the key"; exit 1; }
+
+ssh-keygen -R "$IP" >/dev/null 2>&1 || true
+echo "$KEY" >> "$HOME/.ssh/known_hosts"
+echo "$HOST ($IP) answers from $SEEN, the card MAAS has on record. Its SSH host key is recorded:"
+echo "  $(echo "$KEY" | ssh-keygen -lf - | awk '{print $2, $4}')"
