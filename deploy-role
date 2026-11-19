@@ -84,6 +84,23 @@ forget_host_keys $(maas machine read "$ID" | jq -r '.ip_addresses[]')
 echo "$HOST is Deployed. Removed its old SSH host keys from known_hosts."
 # The new SSH host key is recorded when the address answers from the network card MAAS has on record.
 ./trust-host "$HOST" || echo "The new SSH host key was NOT recorded: check it by hand before the first connection."
-echo "The role runs after the first boot. Check: ssh ubuntu@<ip> cat /var/log/role-setup.log"
-echo "Tailscale: ./update-role $HOST puts the saved identity back."
+# The role runs at the first boot. When it is done, update-role puts the saved Tailscale identity back and
+# runs the role once more, so the machine ends as it was before the release.
+NEW_IP=$(maas machine read "$ID" | jq -r '.ip_addresses[0] // empty')
+if [ -n "$NEW_IP" ] && ssh-keygen -F "$NEW_IP" >/dev/null 2>&1; then
+  echo -n "Waiting for the first boot to finish"
+  BOOT=""
+  for i in $(seq 1 90); do
+    BOOT=$(ssh -n -o BatchMode=yes -o ConnectTimeout=8 "ubuntu@$NEW_IP" 'cloud-init status 2>/dev/null | head -1' 2>/dev/null || true)
+    case "$BOOT" in *done*|*error*) break ;; esac
+    echo -n "."; sleep 10
+  done
+  echo
+  case "$BOOT" in
+    *done*) ./update-role "$HOST" < /dev/null || echo "update-role FAILED: run ./update-role $HOST by hand." ;;
+    *) echo "The first boot did not finish cleanly ($BOOT). Look at /var/log/role-setup.log, then run ./update-role $HOST." ;;
+  esac
+else
+  echo "Run ./update-role $HOST after the SSH host key is checked: it puts the saved Tailscale identity back."
+fi
 echo "Later changes without a redeploy: ./update-role $HOST"
