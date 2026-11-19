@@ -41,6 +41,10 @@ forget_host_keys() {
 if [ "$STATUS" != "Ready" ]; then
   read -rp "Release $HOST and deploy it as '$ROLE'? [y/N] " ok
   [ "$ok" = "y" ] || exit 1
+  # The release erases the machine's Tailscale identity: keep a copy on this VM (tailscale-identity).
+  # A machine that cannot be reached, or is not signed in, has nothing to save.
+  OLD_IP=$(jq -r '.ip_addresses[0] // empty' <<<"$INFO")
+  [ -z "$OLD_IP" ] || ./tailscale-identity save "$HOST" "$OLD_IP" < /dev/null || echo "The Tailscale identity was not saved."
   maas machine release "$ID" >/dev/null
   [ "$POWER" = "manual" ] && echo ">>> Switch $HOST OFF now, by hand. MAAS cannot do it (power type: manual)."
   echo -n "Waiting for Ready"
@@ -79,4 +83,5 @@ forget_host_keys $(maas machine read "$ID" | jq -r '.ip_addresses[]')
 [ "$NOW" = "Deployed" ] || { echo "$HOST is '$NOW', not Deployed. Look in the MAAS UI."; exit 1; }
 echo "$HOST is Deployed. Removed its old SSH host keys from known_hosts."
 echo "The role runs after the first boot. Check: ssh ubuntu@<ip> cat /var/log/role-setup.log"
+echo "Tailscale: after the owner checked the new SSH host key, ./update-role $HOST puts the saved identity back."
 echo "Later changes without a redeploy: ./update-role $HOST"

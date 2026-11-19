@@ -22,6 +22,9 @@ install -o root -g root -m 0644 "$REL/poker-evolve.service" /etc/systemd/system/
 /usr/local/bin/poker_evolve status --db /tmp/evolve-check.$$.db > /dev/null
 rm -f /tmp/evolve-check.$$.db*
 
+# Tailscale, for the owner's SSH only (roles/common/tailscale.sh). A failure is reported, not fatal.
+bash /mnt/deploy/roles/common/tailscale.sh "22" || echo "[evolve] WARNING: the Tailscale setup failed; evolution runs without it"
+
 systemctl daemon-reload
 systemctl enable poker-evolve
 systemctl restart poker-evolve

@@ -1,0 +1,50 @@
+#!/bin/bash
+# Usage: ./tailscale-identity save|restore|list <hostname> [ip]
+# Keeps a machine's Tailscale identity over a redeploy. A redeploy erases the machine, and a machine
+# that signs in again is a NEW Tailscale machine: a new address, and every share to a friend is gone.
+#   save     copy the identity file of a signed-in machine to this VM
+#   restore  put the saved file on a machine that is not signed in (a fresh deploy), before its role runs
+#   list     the identities saved here
+# deploy-role saves before a release; update-role restores, then saves. Nobody needs to call this by hand.
+#
+# The identity file is a SECRET (the machine's private key). It is kept only here, on the Claude Code
+# VM, in $STORE: outside git, outside the deploy share, never in MAAS (owner, 2026-11-19). It goes to
+# the machine over SSH and is never printed.
+set -euo pipefail
+STORE=${TAILSCALE_STORE:-$HOME/.local/share/maas-roles/tailscale}
+STATE=/var/lib/tailscale/tailscaled.state
+CMD=${1:?usage: tailscale-identity save|restore|list <hostname> [ip]}
+umask 077
+mkdir -p "$STORE"
+
+if [ "$CMD" = list ]; then
+  ls -l --time-style=long-iso "$STORE" | awk 'NR > 1 {print $6, $7, $8}'
+  exit 0
+fi
+HOST=${2:?hostname}
+IP=${3:-$HOST}
+FILE=$STORE/$HOST.state
+remote() { ssh -n -o BatchMode=yes -o ConnectTimeout=10 "ubuntu@$IP" "$@"; }
+# "Running" when the machine is signed in and connected; anything else (also no Tailscale at all) is not.
+backend() { remote 'sudo tailscale status --json 2>/dev/null' 2>/dev/null | jq -r '.BackendState // "none"' 2>/dev/null || echo none; }
+
+case "$CMD" in
+  save)
+    if [ "$(backend)" != Running ]; then echo "[tailscale] $HOST is not signed in: nothing to save"; exit 0; fi
+    # Stop-free copy: the file is small and tailscaled writes it whole.
+    remote "sudo cat $STATE" > "$FILE.new"
+    [ -s "$FILE.new" ] || { rm -f "$FILE.new"; echo "[tailscale] could not read the identity of $HOST"; exit 1; }
+    mv "$FILE.new" "$FILE"
+    echo "[tailscale] identity of $HOST saved on this VM"
+    ;;
+  restore)
+    [ -s "$FILE" ] || { echo "[tailscale] no saved identity for $HOST (the owner signs it in once: sudo tailscale up)"; exit 0; }
+    case "$(backend)" in
+      Running) echo "[tailscale] $HOST is signed in: nothing to restore"; exit 0 ;;
+    esac
+    ssh -o BatchMode=yes -o ConnectTimeout=10 "ubuntu@$IP" \
+      "sudo systemctl stop tailscaled 2>/dev/null; sudo install -d -m 700 /var/lib/tailscale && sudo sh -c 'umask 077; cat > $STATE' && sudo systemctl start tailscaled 2>/dev/null; true" < "$FILE"
+    echo "[tailscale] identity of $HOST restored (the role starts Tailscale with it)"
+    ;;
+  *) echo "usage: tailscale-identity save|restore|list <hostname> [ip]"; exit 2 ;;
+esac

@@ -49,6 +49,9 @@ remote 'set -e; . /etc/homelab/deploy.env
   mountpoint -q /mnt/deploy || { sudo mkdir -p /mnt/deploy; sudo mount -t nfs -o ro,vers=4 "$DEPLOY_SRC" /mnt/deploy; }
   test -f "/mnt/deploy/roles/$ROLE/setup.sh"'
 
+# A fresh machine gets its Tailscale identity back before the role starts Tailscale (tailscale-identity).
+[ "$CHECK" = 1 ] || ./tailscale-identity restore "$HOST" "$IP" || echo "The Tailscale identity was not restored."
+
 if [ "$CHECK" = 1 ]; then
   echo "Check only. This would run on $HOST: bash /mnt/deploy/roles/$ROLE/setup.sh"
   exit 0
@@ -57,4 +60,5 @@ fi
 remote "set -o pipefail; echo '[update-role] $(git rev-parse --short HEAD) '\$(date -Is) | sudo tee -a /var/log/role-setup.log >/dev/null
   sudo bash /mnt/deploy/roles/$ROLE/setup.sh 2>&1 | sudo tee -a /var/log/role-setup.log" \
   || { echo "The role FAILED on $HOST. See /var/log/role-setup.log on the machine."; exit 1; }
+./tailscale-identity save "$HOST" "$IP" || echo "The Tailscale identity was not saved."
 echo "Updated $HOST (role '$ROLE'). Nothing was erased."
