@@ -12,6 +12,7 @@ if [ "${1:-}" = "-g" ]; then GEN=$2; shift 2; fi
 SRC=${1:-$HOME/src/battle-bots-poker}
 HOST=${EVOLVE_HOST:-ubuntu@10.10.10.103}   # thinkcenter-03
 BOTS=${BOTS:-1000}
+FROM=${FROM:-2500}   # variety: the set is chosen among this many of the best (poker_evolve export --from)
 
 # shellcheck disable=SC1091
 RUN=$(. roles/evolve/evolve.conf; echo "$RUN")
@@ -26,7 +27,7 @@ fi
 [ "$GEN" -ge 1 ] || { echo "Run $RUN has no finished generation yet."; exit 1; }
 
 OUT=/var/lib/poker-evolve/bots-export.json
-remote "sudo -n -u evolve /usr/local/bin/poker_evolve export --db $DB --pop prize-gen-$GEN --bots $BOTS --out $OUT --name '$RUN prize-gen-$GEN'"
+remote "sudo -n -u evolve /usr/local/bin/poker_evolve export --db $DB --pop prize-gen-$GEN --bots $BOTS --from $FROM --out $OUT --name '$RUN prize-gen-$GEN'"
 scp -q -o BatchMode=yes "$HOST:$OUT" "$SRC/deploy/bots.json"
 python3 - "$SRC/deploy/bots.json" <<'PY'
 import json, sys
