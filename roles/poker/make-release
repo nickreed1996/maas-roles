@@ -20,7 +20,11 @@ cp "$SRC/build-rel/poker_server" "$SRC/build-rel/poker_admin" "$SRC/deploy/word-
 echo "$VERSION" > "$OUT/VERSION"
 ln -sfn "$VERSION" releases/poker/current
 
-# Remove old releases (never the current one).
-ls -1dt releases/poker/*/ | grep -v "/$VERSION/" | tail -n +"$KEEP" | xargs -r rm -rf
+# Remove old releases: never the current one, the one on production, or the one a rollback goes to.
+PROD=$(readlink releases/poker/production 2>/dev/null || true)
+BACK=$(cat releases/poker/production.previous 2>/dev/null || true)
+ls -1dt releases/poker/*/ | grep -v -e "/$VERSION/" -e "/production/" -e "/current/" \
+  | { [ -n "$PROD" ] && grep -v "/$PROD/" || cat; } | { [ -n "$BACK" ] && grep -v "/$BACK/" || cat; } \
+  | tail -n +"$KEEP" | xargs -r rm -rf
 echo "Release $VERSION is current:"
 ls -l releases/poker/

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Role 'poker': the Battle Bots Poker game server (one binary with the browser client in it).
-# Installs the release in /mnt/deploy/releases/poker/current (made by roles/poker/make-release).
+# Installs the release in /mnt/deploy/releases/poker/current (made by roles/poker/make-release); the
+# production server installs releases/poker/production (set by ./promote).
 # After this: players open http://<this machine>:18080/ ; the backend viewer is at /admin.
 set -euo pipefail
 
@@ -20,6 +21,9 @@ case "$(hostname)" in thinkcenter-01) TAILSCALE_PORTS="$PORT" ;; esac
 # ----------------------------------------------------------------------------------------------
 
 REL=/mnt/deploy/releases/poker/current
+# The production server installs the release ./promote chose for it (releases/poker/production), so an
+# update of that machine never installs a release that did not run on the development server.
+case "$(hostname)" in thinkcenter-01) [ -e /mnt/deploy/releases/poker/production ] && REL=/mnt/deploy/releases/poker/production ;; esac
 echo "[poker] start: release $(cat "$REL/VERSION"), DEV_MODE=$DEV_MODE, port $PORT"
 
 # The runtime libraries of the server (Drogon and what it needs). apt uses the MAAS proxy.
