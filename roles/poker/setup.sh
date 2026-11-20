@@ -38,6 +38,8 @@ fi
 chown root:poker /etc/poker/admin.token
 chmod 0640 /etc/poker/admin.token
 install -o root -g root -m 0644 "$REL/word-list.txt" /etc/poker/word-list.txt
+# Which release runs here: ./promote compares it between the development and the production server.
+install -o root -g root -m 0644 "$REL/VERSION" /etc/poker/release
 
 DEV_FLAG=""
 [ "$DEV_MODE" = "1" ] && DEV_FLAG=" --dev"

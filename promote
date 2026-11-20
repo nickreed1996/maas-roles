@@ -1,0 +1,79 @@
+#!/bin/bash
+# Usage: ./promote [-n] [--now]
+# Put the poker release that runs on the development server (thinkcenter-02) on the production server
+# (thinkcenter-01). Nothing is erased: it is update-role with checks before and after.
+#   -n      check only: say what would happen, change nothing.
+#   --now   also when people are in a running game on production (the restart ends their game).
+# The steps:
+#   1. The release in releases/poker/current must be the one that runs on thinkcenter-02, and the
+#      server there must answer. So a release goes to production only after it ran on development.
+#   2. Nobody may be in a running game on thinkcenter-01 (the operator overview's humans_left),
+#      unless --now is given. A restart cancels the running tournaments.
+#   3. ./update-role thinkcenter-01
+#   4. thinkcenter-01 must run the release, answer, and not be in --dev mode.
+# The way to production: roles/poker/make-release, ./update-role thinkcenter-02, try it, ./promote.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+DEV=thinkcenter-02
+PROD=thinkcenter-01
+PORT=18080
+MAAS_HOST=${MAAS_HOST:-maas}
+
+CHECK=0; NOW=0
+for a in "$@"; do
+  case "$a" in
+    -n) CHECK=1 ;;
+    --now) NOW=1 ;;
+    *) echo "usage: promote [-n] [--now]"; exit 1 ;;
+  esac
+done
+
+address() { ssh -n "$MAAS_HOST" maas admin machines read hostname="$1" | jq -r '.[0].ip_addresses[0] // empty'; }
+# No options that skip the host key check.
+on() { local ip=$1; shift; ssh -n -o BatchMode=yes -o ConnectTimeout=10 "ubuntu@$ip" "$@"; }
+
+WANT=$(cat releases/poker/current/VERSION)
+DEV_IP=$(address "$DEV");   [ -n "$DEV_IP" ]  || { echo "MAAS has no address for $DEV"; exit 1; }
+PROD_IP=$(address "$PROD"); [ -n "$PROD_IP" ] || { echo "MAAS has no address for $PROD"; exit 1; }
+
+# 1. The release ran on development.
+ON_DEV=$(on "$DEV_IP" 'cat /etc/poker/release 2>/dev/null' || true)
+if [ "$ON_DEV" != "$WANT" ]; then
+  echo "Stop: the release to promote is $WANT, but $DEV runs '${ON_DEV:-unknown}'."
+  echo "Run ./update-role $DEV and try the release there first."
+  exit 1
+fi
+curl -fsS -m 10 "http://$DEV_IP:$PORT/mode" >/dev/null || { echo "Stop: the server on $DEV does not answer."; exit 1; }
+echo "1. $DEV runs release $WANT and answers."
+
+# 2. Nobody is playing on production. The operator token stays on the machine.
+ON_PROD=$(on "$PROD_IP" 'cat /etc/poker/release 2>/dev/null' || true)
+OVERVIEW=$(on "$PROD_IP" "sudo sh -c 'curl -fsS -m 10 -H \"X-Admin-Token: \$(head -1 /etc/poker/admin.token)\" http://127.0.0.1:$PORT/admin/overview'" || true)
+if [ -n "$OVERVIEW" ]; then
+  PLAYING=$(jq '[.tournaments.live[].humans_left] | add // 0' <<<"$OVERVIEW")
+  CONNECTED=$(jq '.players.connected' <<<"$OVERVIEW")
+else
+  PLAYING=unknown; CONNECTED=unknown
+fi
+echo "2. $PROD runs release '${ON_PROD:-unknown}': $PLAYING people in running games, $CONNECTED connected."
+if [ "$ON_PROD" = "$WANT" ]; then echo "$PROD already runs $WANT. Nothing to do."; exit 0; fi
+if [ "$PLAYING" != "0" ] && [ "$NOW" = 0 ]; then
+  echo "Stop: a restart would end their game. Try again later, or use --now."
+  exit 1
+fi
+
+if [ "$CHECK" = 1 ]; then
+  echo "Check only. This would run: ./update-role $PROD (release '${ON_PROD:-unknown}' -> $WANT)"
+  exit 0
+fi
+
+# 3. The update.
+./update-role "$PROD"
+
+# 4. Production runs it.
+NEW=$(on "$PROD_IP" 'cat /etc/poker/release')
+MODE=$(curl -fsS -m 10 "http://$PROD_IP:$PORT/mode")
+[ "$NEW" = "$WANT" ] || { echo "PROBLEM: $PROD runs '$NEW', not $WANT."; exit 1; }
+[ "$MODE" = '{"dev":false}' ] || { echo "PROBLEM: $PROD answers /mode with '$MODE' (production must not be in --dev mode)."; exit 1; }
+echo "Promoted: $PROD runs release $WANT (was '${ON_PROD:-unknown}'), production mode."
