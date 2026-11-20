@@ -1,0 +1,35 @@
+#!/bin/bash
+# Get the production bot set from the evolution server: the best BOTS bots of the newest finished generation
+# of the run that is evolving now. Writes deploy/bots.json in the battle-bots-poker repository.
+# Usage: roles/poker/fetch-bots [-g GENERATION] [path to the battle-bots-poker repository]
+# Then: look at the line it prints, commit deploy/bots.json there, roles/poker/make-release,
+# ./update-role thinkcenter-02, and ./promote when it is good.
+# Needs: SSH from here to ubuntu@<evolution server>, and a poker_evolve there that knows "export".
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+GEN=
+if [ "${1:-}" = "-g" ]; then GEN=$2; shift 2; fi
+SRC=${1:-$HOME/src/battle-bots-poker}
+HOST=${EVOLVE_HOST:-ubuntu@10.10.10.103}   # thinkcenter-03
+BOTS=${BOTS:-1000}
+
+# shellcheck disable=SC1091
+RUN=$(. roles/evolve/evolve.conf; echo "$RUN")
+DB=/var/lib/poker-evolve/$RUN/run.db
+remote() { ssh -n -o BatchMode=yes -o ConnectTimeout=10 "$HOST" "$@"; }
+
+if [ -z "$GEN" ]; then
+  # The counter names the generation that plays now: the one before it is finished.
+  NOW=$(remote "sudo -n python3 -c 'import sqlite3; print(sqlite3.connect(\"file:$DB?mode=ro\", uri=True).execute(\"SELECT value FROM evo_meta WHERE key = ?\", (\"prize-generation\",)).fetchone()[0])'")
+  GEN=$((NOW - 1))
+fi
+[ "$GEN" -ge 1 ] || { echo "Run $RUN has no finished generation yet."; exit 1; }
+
+OUT=/var/lib/poker-evolve/bots-export.json
+remote "sudo -n -u evolve /usr/local/bin/poker_evolve export --db $DB --pop prize-gen-$GEN --bots $BOTS --out $OUT --name '$RUN prize-gen-$GEN'"
+scp -q -o BatchMode=yes "$HOST:$OUT" "$SRC/deploy/bots.json"
+python3 - "$SRC/deploy/bots.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+print(f'{sys.argv[1]}: "{d["name"]}", {len(d["bots"])} bots')
+PY

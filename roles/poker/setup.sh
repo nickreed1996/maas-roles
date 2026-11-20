@@ -42,6 +42,8 @@ fi
 chown root:poker /etc/poker/admin.token
 chmod 0640 /etc/poker/admin.token
 install -o root -g root -m 0644 "$REL/word-list.txt" /etc/poker/word-list.txt
+# The bot set: the evolved bots this server fields. A release from before bot sets has none.
+[ ! -f "$REL/bots.json" ] || install -o root -g root -m 0644 "$REL/bots.json" /etc/poker/bots.json
 # Which release runs here: ./promote compares it between the development and the production server.
 install -o root -g root -m 0644 "$REL/VERSION" /etc/poker/release
 

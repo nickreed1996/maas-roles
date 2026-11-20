@@ -17,6 +17,8 @@ OUT=releases/poker/$VERSION
 mkdir -p "$OUT"
 cp "$SRC/build-rel/poker_server" "$SRC/build-rel/poker_admin" "$SRC/deploy/word-list.txt" \
    "$SRC/deploy/poker-server.service" "$OUT/"
+# The bot set the server fields (roles/poker/fetch-bots writes it; it is in git there).
+cp "$SRC/deploy/bots.json" "$OUT/"
 echo "$VERSION" > "$OUT/VERSION"
 ln -sfn "$VERSION" releases/poker/current
 
