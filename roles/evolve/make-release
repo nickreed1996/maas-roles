@@ -16,7 +16,7 @@ cmake --build "$SRC/build-rel" --target poker_evolve | tail -1
 OUT=releases/evolve/$VERSION
 mkdir -p "$OUT"
 cp "$SRC/build-rel/poker_evolve" "$SRC/deploy/evolve/evolve-loop" "$SRC/deploy/evolve/evolve-status" \
-   "$SRC/deploy/evolve/poker-evolve.service" "$SRC/scripts/theory_report.py" "$OUT/"
+   "$SRC/deploy/evolve/poker-evolve.service" "$SRC/scripts/theory_report.py" "$SRC/scripts/split_report.py" "$OUT/"
 echo "$VERSION" > "$OUT/VERSION"
 ln -sfn "$VERSION" releases/evolve/current
 

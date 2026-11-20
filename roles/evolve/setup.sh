@@ -14,7 +14,7 @@ id evolve >/dev/null 2>&1 || useradd --system --home /var/lib/poker-evolve --cre
 install -d -o evolve -g evolve -m 0755 /var/lib/poker-evolve
 install -d -o root -g root -m 0755 /etc/poker-evolve /usr/local/lib/poker-evolve
 install -o root -g root -m 0755 "$REL/poker_evolve" "$REL/evolve-loop" "$REL/evolve-status" /usr/local/bin/
-install -o root -g root -m 0644 "$REL/theory_report.py" "$REL/VERSION" /usr/local/lib/poker-evolve/
+install -o root -g root -m 0644 "$REL/theory_report.py" "$REL/split_report.py" "$REL/VERSION" /usr/local/lib/poker-evolve/
 install -o root -g root -m 0644 "$ROLE_DIR/evolve.conf" /etc/poker-evolve/evolve.conf
 install -o root -g root -m 0644 "$REL/poker-evolve.service" /etc/systemd/system/poker-evolve.service
 
