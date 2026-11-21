@@ -28,6 +28,20 @@ cp -r "$SRC/frontend/dist" "$OUT/static"
 cp "$SRC/backend/requirements.txt" "$SRC/deploy/watchlist-web.service" "$SRC/deploy/watchlist-worker.service" "$SRC/deploy/watchlist-run" "$OUT/"
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$OUT:/out" watchlist-dev \
   python3 -m pip wheel -q --no-cache-dir -r /out/requirements.txt -w /out/wheels
+# The notification server (ntfy): the official package, checked against the checksum list of its release.
+NTFY=2.38.1
+DEB=ntfy_${NTFY}_linux_amd64.deb
+CACHE=$HOME/.cache/maas-roles/ntfy-$NTFY
+if [ ! -f "$CACHE/$DEB" ]; then
+  mkdir -p "$CACHE"
+  curl -fsSL --max-time 120 -o "$CACHE/$DEB.part" "https://github.com/binwiederhier/ntfy/releases/download/v$NTFY/$DEB"
+  curl -fsSL --max-time 60 -o "$CACHE/checksums.txt" "https://github.com/binwiederhier/ntfy/releases/download/v$NTFY/checksums.txt"
+  WANT=$(awk -v f="$DEB" '$2 == f {print $1}' "$CACHE/checksums.txt")
+  [ -n "$WANT" ] && [ "$(sha256sum "$CACHE/$DEB.part" | cut -d' ' -f1)" = "$WANT" ] || { echo "ntfy: the checksum is wrong"; rm -f "$CACHE/$DEB.part"; exit 1; }
+  mv "$CACHE/$DEB.part" "$CACHE/$DEB"
+fi
+cp "$CACHE/$DEB" "$OUT/ntfy.deb"
+echo "$NTFY" > "$OUT/NTFY_VERSION"
 echo "$VERSION" > "$OUT/VERSION"
 ln -sfn "$VERSION" releases/watchlist/current
 

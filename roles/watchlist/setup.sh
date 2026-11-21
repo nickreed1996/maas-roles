@@ -8,7 +8,8 @@
 set -euo pipefail
 
 PORT=18090
-TAILSCALE_PORTS="22 $PORT"
+NTFY_PORT=2586          # the notification server (ntfy): the owner's phone subscribes to it over Tailscale
+TAILSCALE_PORTS="22 $PORT $NTFY_PORT"
 REL=/mnt/deploy/releases/watchlist/current
 echo "[watchlist] start: release $(cat "$REL/VERSION"), port $PORT"
 
@@ -42,6 +43,46 @@ fi
 chown root:watchlist /etc/watchlist/watchlist.env
 chmod 0640 /etc/watchlist/watchlist.env
 
+# Alerts. The topic is the name the phone subscribes to; who knows it can read the alerts, so it is made
+# here, one time, and kept with the other secrets.
+grep -q '^NTFY_TOPIC=.' /etc/watchlist/watchlist.env \
+  || echo "NTFY_TOPIC=watchlist-$(head -c 9 /dev/urandom | base64 | tr -d '/+=' | tr 'A-Z' 'a-z')" >> /etc/watchlist/watchlist.env
+
+# The notification server: only what is new is installed.
+if [ "$(dpkg-query -W -f='${Version}' ntfy 2>/dev/null)" != "$(cat "$REL/NTFY_VERSION")" ]; then
+  dpkg -i "$REL/ntfy.deb" > /dev/null
+  echo "[watchlist] ntfy $(cat "$REL/NTFY_VERSION") installed"
+fi
+# This machine's Tailscale address: the phone reaches the page and the notification server there.
+TS_IP=$(tailscale ip -4 2>/dev/null | head -1 || true)
+cat > /etc/watchlist/site.env <<ENV
+# Written by roles/watchlist/setup.sh at each install. Not secrets.
+NTFY_URL=http://127.0.0.1:$NTFY_PORT
+NTFY_PUBLIC_URL=${TS_IP:+http://$TS_IP:$NTFY_PORT}
+WATCHLIST_PUBLIC_URL=${TS_IP:+http://$TS_IP:$PORT}
+ENV
+chmod 0644 /etc/watchlist/site.env
+# base-url must be the address the phone uses. upstream-base-url: an iPhone gets a wake-up through ntfy.sh
+# (a notice that something is new for a topic, by a hash of its name; never the text of an alert).
+cat > /etc/ntfy/server.yml <<YML
+# Written by roles/watchlist/setup.sh. Reached over Tailscale and from this machine only (the guard in
+# roles/common/tailscale.sh opens the port on tailscale0; nothing is published to the internet).
+base-url: "http://${TS_IP:-127.0.0.1}:$NTFY_PORT"
+listen-http: ":$NTFY_PORT"
+upstream-base-url: "https://ntfy.sh"
+cache-file: "/var/cache/ntfy/cache.db"
+cache-duration: "72h"
+enable-signup: false
+enable-login: false
+YML
+# The lab network has no internet: the wake-up for the iPhone goes through the MAAS proxy.
+mkdir -p /etc/systemd/system/ntfy.service.d
+cat > /etc/systemd/system/ntfy.service.d/proxy.conf <<UNIT
+[Service]
+Environment=HTTPS_PROXY=http://10.10.10.2:8000
+Environment=NO_PROXY=127.0.0.1,localhost
+UNIT
+
 # The Python dependencies: a venv from the wheels of the release, made again only when they changed.
 WANT=$(cat "$REL/requirements.txt" | sha256sum | cut -d' ' -f1)-$(ls "$REL/wheels" | sha256sum | cut -d' ' -f1)
 if [ "$(cat /opt/watchlist/venv/.wheels 2>/dev/null)" != "$WANT" ]; then
@@ -66,8 +107,8 @@ install -o root -g root -m 0755 "$REL/watchlist-run" /usr/local/bin/watchlist-ru
 install -o root -g root -m 0644 "$REL/watchlist-web.service" "$REL/watchlist-worker.service" /etc/systemd/system/
 
 systemctl daemon-reload
-systemctl enable watchlist-web watchlist-worker
-systemctl restart watchlist-web watchlist-worker
+systemctl enable ntfy watchlist-web watchlist-worker
+systemctl restart ntfy watchlist-web watchlist-worker
 
 bash /mnt/deploy/roles/common/tailscale.sh "$TAILSCALE_PORTS" || echo "[watchlist] WARNING: the Tailscale setup failed; the page works on the lab network without it"
 
