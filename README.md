@@ -1,0 +1,100 @@
+# maas-roles: the machines of Battle Bots Poker
+
+As of 2026-11-20. This repository installs and runs the three ThinkCentres. The game itself is in
+`~/src/battle-bots-poker` (read its `docs/README.md` first, and `docs/resume.md` to pick the project up again).
+How MAAS, the NAS and this repository were set up, and the owner's ground rules, are in
+`~/HANDOFF-maas-deploy.md` on the Claude Code VM.
+
+Every script says in its first lines what it does and how to call it; this page says which one to use when.
+
+## The machines
+
+| Machine | Address | Role | What it does | Its data (on its own disk) |
+| --- | --- | --- | --- | --- |
+| thinkcenter-01 | 10.10.10.101 | poker | Production: the beta server, without `--dev`. Friends reach it over Tailscale, port 18080 only. | /var/lib/poker (poker.db, uploads) |
+| thinkcenter-02 | 10.10.10.102 | poker | Development: the same server with `--dev`. Every release runs here first. | /var/lib/poker (test data, disposable) |
+| thinkcenter-03 | 10.10.10.103 | evolve | Bot evolution without end (`poker-evolve.service`). | /var/lib/poker-evolve/RUN (run.db, logs) |
+
+All three are Intel i3-6100T (2 cores, 4 threads), 8 GB, a 256 GB disk. MAAS cannot switch them on or off: a
+release or a deploy needs the owner at the power button.
+
+Where things are kept:
+
+- **This VM**: the two git working copies, the built releases (`releases/`, not in git), and the Tailscale
+  identity of each machine (`~/.local/share/maas-roles/tailscale/`, secrets, only here).
+- **NAS, `network-archive-18TB/maas-deploy`**: a copy of this repository and the releases, written only by
+  `./publish`. Each machine mounts it read-only at /mnt/deploy and installs from it.
+- **NAS, `git/`**: the origin of both repositories (`nas:git/maas-roles.git`, `nas:git/battle-bots-poker.git`).
+- **NAS, `network-archive-18TB/backups/battle-bots-poker`**: the backups (below).
+- **Each machine**: its live data (the table above) and /etc/poker (word list, bot set, the operator token,
+  which is made on the machine and never leaves it).
+
+## Rules
+
+- Never release or deploy `compute-machine-00`. A release erases a machine: `deploy-role` needs the owner's
+  word every time.
+- thinkcenter-01 changes only through `./promote`, and only when the owner says so.
+- `./update-role thinkcenter-02` may be run at any time. `./update-role thinkcenter-03` is the way to change
+  the evolution.
+- Commit before `./publish`. No passwords, tokens or keys in this repository, the share or MAAS.
+- No SSH option that skips the host key check; a new host key is recorded with `./trust-host`.
+
+## What to run when
+
+**A new version of the game to the development server**
+
+    roles/poker/make-release            # builds ~/src/battle-bots-poker at its HEAD -> releases/poker/<commit>, 'current'
+    ./update-role thinkcenter-02        # installs it in seconds; the restart cancels and refunds running games
+
+**The development release to production**
+
+    ./promote -n                        # what would happen, and how many people are playing
+    ./promote                           # refuses while people are in a game (--now overrides)
+    ./promote --rollback                # back to the release production ran before; a second one comes back
+
+`releases/poker/production` is the release of production and only `promote` moves it. The player database is
+never touched. A rollback to a release from before the bot set (before 2026-11-20) plays the set's bots as plain
+bots; a release that changed the database layout cannot be rolled back.
+
+**A new bot set from the evolution** (the 1,000 bots the servers field)
+
+    roles/poker/fetch-bots              # newest finished generation; -g N for a chosen one
+    (cd ~/src/battle-bots-poker && git commit deploy/bots.json)
+    roles/poker/make-release && ./update-role thinkcenter-02      # then ./promote
+
+fetch-bots prints the average prize and the variety of the set; read that line before the commit.
+
+**The evolution**
+
+    ssh ubuntu@10.10.10.103 evolve-status      # generation, speed, disk, the newest comparison
+    $EDITOR roles/evolve/evolve.conf           # settings; commit; ./update-role thinkcenter-03
+    roles/evolve/make-release                  # new bot code; then ./update-role thinkcenter-03
+
+The run goes on where it stopped after every restart. It has no end: stop it with a setting or
+`sudo systemctl stop poker-evolve` on the machine. A new RUN name starts a new run.
+
+**Backups**
+
+    ./backup --status                   # what the NAS holds, and the result of the last run
+    ./backup production                 # a copy now (also: evolution, all)
+
+Cron on this VM runs `./backup all` at 03:30 every night (`./backup --install` puts the line back; the log is
+`~/.local/share/maas-roles/backup.log`). No backup happens while this VM is off, and nothing sends a warning
+when a night fails: look at `--status`. Not copied: the operator token, the Tailscale identities, the
+development database. The restore steps are at the top of `backup`.
+
+**A machine has to be installed again** (a new disk, a broken system)
+
+    ./deploy-role <hostname> <role>     # ERASES the machine; the owner's word and the owner at the power button
+    ./trust-host <hostname>             # records the new SSH host key (checks the network card MAAS knows)
+    ./update-role <hostname>            # restores the Tailscale identity and runs the role
+
+Then restore the data from the NAS (production: the newest `production/poker-*.db.zst`). A machine whose
+Tailscale identity was restored keeps its Tailscale address and the shares to friends; without the saved
+identity the owner signs it in again (`sudo tailscale up`) and shares it again.
+
+## The owner does by hand
+
+- TrueNAS and MAAS settings in their web pages.
+- Power buttons of the ThinkCentres.
+- Tailscale: signing a machine in, the access rule, the share links to friends.
