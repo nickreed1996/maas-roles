@@ -24,7 +24,7 @@ Where things are kept:
   identity of each machine (`~/.local/share/maas-roles/tailscale/`, secrets, only here).
 - **NAS, `network-archive-18TB/maas-deploy`**: a copy of this repository and the releases, written only by
   `./publish`. Each machine mounts it read-only at /mnt/deploy and installs from it.
-- **NAS, `git/`**: the origin of both repositories (`nas:git/maas-roles.git`, `nas:git/battle-bots-poker.git`).
+- **NAS, `git/`**: the origin of the repositories (`nas:git/maas-roles.git`, `nas:git/battle-bots-poker.git`, `nas:git/watchlist.git`).
 - **NAS, `network-archive-18TB/backups/battle-bots-poker`**: the backups (below).
 - **NAS, `network-archive-18TB/backups/watch-list`**: the nightly copy of the watchlist database (thinkcenter-02).
 - **Each machine**: its live data (the table above) and /etc/poker (word list, bot set, the operator token,
