@@ -1,0 +1,144 @@
+#!/bin/bash
+# Usage: ./backup [production|evolution|all]   copy the live data to the NAS (default: all)
+#        ./backup --status                     list what the NAS holds
+#        ./backup --install                    run "./backup all" every night at 03:30 (cron, this VM)
+#
+# The live data is on the machines' own disks; this copies it to the NAS dataset
+#   network-archive-18TB/backups/battle-bots-poker
+# This VM does the work: it reads from a machine and writes to the NAS, both over SSH. The machines
+# cannot write to the dataset, so a broken or broken-into server cannot damage the backups.
+# Nothing on a machine is changed: the database is read with SQLite's backup function, which gives
+# a consistent copy while the server keeps running. The copy lies in /var/tmp of the machine for
+# the time of the transfer and is removed after it.
+#
+#   production/   thinkcenter-01: poker-STAMP.db.zst (the player database, checked with quick_check)
+#                 and uploads-STAMP.tar.zst. Kept: the newest 30 and every one of the 1st of a month.
+#   evolution/    thinkcenter-03, one directory for each run: run-STAMP.db.zst of a running run (the
+#                 newest 5 are kept), run-final.db.zst of a finished run (copied once), logs.tar.zst.
+#
+# Not copied: the operator token and the Tailscale identities (secrets), the development database.
+# Restore: zstd -d the file, stop the service, put the file at /var/lib/poker/poker.db (owner
+# poker), remove poker.db-wal and poker.db-shm, start the service.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+NAS_HOST=${NAS_HOST:-nas}
+MAAS_HOST=${MAAS_HOST:-maas}
+DEST=/mnt/network-archive-18TB/backups/battle-bots-poker
+PROD=thinkcenter-01
+EVOLVE=thinkcenter-03
+KEEP_PROD=30
+KEEP_EVOLVE=5
+STAMP=$(date +%Y%m%d-%H%M)
+
+address() { ssh -n "$MAAS_HOST" maas admin machines read hostname="$1" | jq -r '.[0].ip_addresses[0] // empty'; }
+# No options that skip the host key check.
+on() { local ip=$1; shift; ssh -n -o BatchMode=yes -o ConnectTimeout=10 "ubuntu@$ip" "$@"; }
+nas() { ssh -n -o BatchMode=yes -o ConnectTimeout=10 "$NAS_HOST" "$@"; }
+
+# snapshot IP DATABASE COPY CHECK: a consistent copy of DATABASE at COPY on the machine.
+snapshot() {
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "ubuntu@$1" "sudo python3 - '$2' '$3' '$4'" <<'EOF'
+import os, sqlite3, sys
+src, dst, check = sys.argv[1:4]
+os.umask(0o077)
+if os.path.exists(dst):
+    os.remove(dst)
+s = sqlite3.connect("file:" + src + "?mode=ro", uri=True, timeout=60)
+d = sqlite3.connect(dst)
+s.backup(d)
+d.close()
+s.close()
+if check == "1":
+    r = sqlite3.connect(dst).execute("pragma quick_check").fetchone()[0]
+    if r != "ok":
+        sys.exit("the copy fails the check: " + r)
+EOF
+}
+
+# send IP COMMAND FILE: the output of COMMAND on the machine becomes FILE on the NAS. The file gets
+# its name only after the checksum of what arrived equals the checksum of what was sent.
+send() {
+  local ip=$1 cmd=$2 file=$3 sent got sum
+  sum=$(mktemp)
+  on "$ip" "$cmd" | tee >(sha256sum | cut -d' ' -f1 > "$sum.done"; mv "$sum.done" "$sum.ok") |
+    ssh -o BatchMode=yes -o ConnectTimeout=10 "$NAS_HOST" "umask 027; cat > '$file.part'"
+  for _ in $(seq 100); do [ -f "$sum.ok" ] && break; python3 -c 'import time; time.sleep(0.1)'; done
+  sent=$(cat "$sum.ok" 2>/dev/null || true); rm -f "$sum" "$sum.ok" "$sum.done"
+  got=$(nas "sha256sum '$file.part' | cut -d' ' -f1")
+  if [ -z "$sent" ] || [ "$sent" != "$got" ]; then
+    echo "FAILED: $file arrived damaged"; nas "rm -f '$file.part'"; return 1
+  fi
+  nas "zstd -tq '$file.part' && mv '$file.part' '$file' && ls -l '$file' | awk '{printf \"  %s  %.1f MB\\n\", \$NF, \$5/1048576}'"
+}
+
+# thin DIR PREFIX KEEP [MONTHLY]: remove all but the newest KEEP files DIR/PREFIX-*.zst; with
+# MONTHLY the files of the 1st of a month stay too.
+thin() {
+  local skip='^$'; [ "${4:-}" = monthly ] && skip="$2-[0-9]{6}01-"
+  nas "cd '$1' && ls -1 | grep -E '^$2-[0-9]{8}-[0-9]{4}\.' | sort | head -n -$3 | grep -v -E '$skip' | while read f; do rm -f -- \"\$f\"; done"
+}
+
+production() {
+  local ip tmp=/var/tmp/bbp-backup-poker.db dir=$DEST/production
+  ip=$(address "$PROD"); [ -n "$ip" ] || { echo "MAAS has no address for $PROD"; return 1; }
+  echo "production ($PROD):"
+  nas "mkdir -p '$dir'"
+  snapshot "$ip" /var/lib/poker/poker.db "$tmp" 1
+  send "$ip" "sudo zstd -q -c $tmp" "$dir/poker-$STAMP.db.zst" || { on "$ip" "sudo rm -f $tmp"; return 1; }
+  on "$ip" "sudo rm -f $tmp"
+  send "$ip" "sudo tar -C /var/lib/poker -cf - uploads | zstd -q -c" "$dir/uploads-$STAMP.tar.zst"
+  thin "$dir" poker "$KEEP_PROD" monthly
+  thin "$dir" uploads "$KEEP_PROD" monthly
+}
+
+evolution() {
+  local ip tmp=/var/tmp/bbp-backup-run.db data=/var/lib/poker-evolve run age dir
+  ip=$(address "$EVOLVE"); [ -n "$ip" ] || { echo "MAAS has no address for $EVOLVE"; return 1; }
+  echo "evolution ($EVOLVE):"
+  # A run whose database was not written for a day is finished.
+  on "$ip" "cd $data && for r in */run.db; do echo \"\${r%/run.db} \$(( \$(date +%s) - \$(stat -c %Y \$r) ))\"; done" |
+  while read -r run age; do
+    dir=$DEST/evolution/$run
+    nas "mkdir -p '$dir'"
+    if [ "$age" -gt 86400 ]; then
+      if nas "test -f '$dir/run-final.db.zst'"; then echo "  $run: finished, already on the NAS"; continue; fi
+      file=$dir/run-final.db.zst
+    else
+      file=$dir/run-$STAMP.db.zst
+    fi
+    snapshot "$ip" "$data/$run/run.db" "$tmp" 0 </dev/null
+    send "$ip" "sudo zstd -q -T0 -c $tmp" "$file" </dev/null || { on "$ip" "sudo rm -f $tmp"; return 1; }
+    on "$ip" "sudo rm -f $tmp"
+    send "$ip" "cd $data/$run && sudo tar -cf - --exclude 'run.db*' . | zstd -q -c" "$dir/logs.tar.zst" </dev/null
+    thin "$dir" run "$KEEP_EVOLVE"
+  done
+}
+
+status() {
+  nas "cd '$DEST' && cat last-backup.txt 2>/dev/null; find . -name '*.zst' -printf '%TY-%Tm-%Td %TH:%TM  %10s  %p\n' | sort | awk '{printf \"%s %s  %8.1f MB  %s\\n\", \$1, \$2, \$3/1048576, \$4}'; echo; df -h . | tail -1"
+}
+
+install() {
+  local line="30 3 * * * cd $PWD && ./backup all >> \$HOME/.local/share/maas-roles/backup.log 2>&1"
+  { crontab -l 2>/dev/null | grep -v '/backup all' || true; echo "$line"; } | crontab -
+  echo "Installed: $line"
+}
+
+case "${1:-all}" in
+  --status) status; exit 0 ;;
+  --install) install; exit 0 ;;
+  production|evolution|all) WHAT=${1:-all} ;;
+  *) echo "usage: backup [production|evolution|all | --status | --install]"; exit 1 ;;
+esac
+
+echo "backup $STAMP"
+FAILED=""
+if [ "$WHAT" != evolution ]; then production || FAILED="$FAILED production"; fi
+if [ "$WHAT" != production ]; then evolution || FAILED="$FAILED evolution"; fi
+if [ -n "$FAILED" ]; then
+  nas "echo 'last backup $STAMP: FAILED:$FAILED' > '$DEST/last-backup.txt'"
+  echo "FAILED:$FAILED"; exit 1
+fi
+nas "echo 'last backup $STAMP: $WHAT, complete' > '$DEST/last-backup.txt'"
+echo "Done."
