@@ -25,7 +25,7 @@ mkdir -p "$OUT/wheels"
 cp -r "$SRC/backend/watchlist" "$OUT/watchlist"
 find "$OUT/watchlist" -name __pycache__ -prune -exec rm -rf {} +
 cp -r "$SRC/frontend/dist" "$OUT/static"
-cp "$SRC/backend/requirements.txt" "$SRC/deploy/watchlist-web.service" "$SRC/deploy/watchlist-worker.service" "$OUT/"
+cp "$SRC/backend/requirements.txt" "$SRC/deploy/watchlist-web.service" "$SRC/deploy/watchlist-worker.service" "$SRC/deploy/watchlist-run" "$OUT/"
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$OUT:/out" watchlist-dev \
   python3 -m pip wheel -q --no-cache-dir -r /out/requirements.txt -w /out/wheels
 echo "$VERSION" > "$OUT/VERSION"

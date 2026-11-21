@@ -62,6 +62,7 @@ for part in watchlist static; do
   rm -rf "/opt/watchlist/$part.old"
 done
 install -o root -g root -m 0644 "$REL/VERSION" /opt/watchlist/release
+install -o root -g root -m 0755 "$REL/watchlist-run" /usr/local/bin/watchlist-run
 install -o root -g root -m 0644 "$REL/watchlist-web.service" "$REL/watchlist-worker.service" /etc/systemd/system/
 
 systemctl daemon-reload
