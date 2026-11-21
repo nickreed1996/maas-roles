@@ -26,6 +26,7 @@ Where things are kept:
   `./publish`. Each machine mounts it read-only at /mnt/deploy and installs from it.
 - **NAS, `git/`**: the origin of both repositories (`nas:git/maas-roles.git`, `nas:git/battle-bots-poker.git`).
 - **NAS, `network-archive-18TB/backups/battle-bots-poker`**: the backups (below).
+- **NAS, `network-archive-18TB/backups/watch-list`**: the nightly copy of the watchlist database (thinkcenter-02).
 - **Each machine**: its live data (the table above) and /etc/poker (word list, bot set, the operator token,
   which is made on the machine and never leaves it).
 
@@ -87,7 +88,7 @@ thinkcenter-02 back: set `ROLE=poker` in /etc/homelab/deploy.env there, stop the
 **Backups**
 
     ./backup --status                   # what the NAS holds, and the result of the last run
-    ./backup production                 # a copy now (also: evolution, all)
+    ./backup production                 # a copy now (also: evolution, watchlist, all)
 
 Cron on this VM runs `./backup all` at 03:30 every night (`./backup --install` puts the line back; the log is
 `~/.local/share/maas-roles/backup.log`). No backup happens while this VM is off, and nothing sends a warning

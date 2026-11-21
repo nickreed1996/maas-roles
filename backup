@@ -1,5 +1,5 @@
 #!/bin/bash
-# Usage: ./backup [production|evolution|all]   copy the live data to the NAS (default: all)
+# Usage: ./backup [production|evolution|watchlist|all]   copy the live data to the NAS (default: all)
 #        ./backup --status                     list what the NAS holds
 #        ./backup --install                    run "./backup all" every night at 03:30 (cron, this VM)
 #
@@ -16,6 +16,15 @@
 #   evolution/    thinkcenter-03, one directory for each run: run-STAMP.db.zst of a running run (the
 #                 newest 5 are kept), run-final.db.zst of a finished run (copied once), logs.tar.zst.
 #
+#
+# The watchlist (thinkcenter-02) goes to its own dataset, network-archive-18TB/backups/watch-list:
+#   watchlist-STAMP.db.zst   the whole database (companies, events, news, model output, filings,
+#                            prices, My list), checked with quick_check. Kept: the newest 30 and
+#                            every one of the 1st of a month.
+# Not copied: /etc/watchlist/watchlist.env (secrets: the SEC contact, the model server key).
+# Restore: zstd -d the file, stop watchlist-worker and watchlist-web, put the file at
+# /var/lib/watchlist/watchlist.db (owner watchlist), remove watchlist.db-wal and -shm, start both.
+#
 # Not copied: the operator token and the Tailscale identities (secrets), the development database.
 # Restore: zstd -d the file, stop the service, put the file at /var/lib/poker/poker.db (owner
 # poker), remove poker.db-wal and poker.db-shm, start the service.
@@ -27,6 +36,9 @@ MAAS_HOST=${MAAS_HOST:-maas}
 DEST=/mnt/network-archive-18TB/backups/battle-bots-poker
 PROD=thinkcenter-01
 EVOLVE=thinkcenter-03
+WATCH=thinkcenter-02
+WATCH_DEST=/mnt/network-archive-18TB/backups/watch-list
+KEEP_WATCH=30
 KEEP_PROD=30
 KEEP_EVOLVE=5
 STAMP=$(date +%Y%m%d-%H%M)
@@ -115,8 +127,23 @@ evolution() {
   done
 }
 
+watchlist() {
+  local ip tmp=/var/tmp/watchlist-backup.db
+  ip=$(address "$WATCH"); [ -n "$ip" ] || { echo "MAAS has no address for $WATCH"; return 1; }
+  echo "watchlist ($WATCH):"
+  snapshot "$ip" /var/lib/watchlist/watchlist.db "$tmp" 1
+  send "$ip" "sudo zstd -q -T0 -c $tmp" "$WATCH_DEST/watchlist-$STAMP.db.zst" || { on "$ip" "sudo rm -f $tmp"; return 1; }
+  on "$ip" "sudo rm -f $tmp"
+  thin "$WATCH_DEST" watchlist "$KEEP_WATCH" monthly
+}
+
 status() {
-  nas "cd '$DEST' && cat last-backup.txt 2>/dev/null; find . -name '*.zst' -printf '%TY-%Tm-%Td %TH:%TM  %10s  %p\n' | sort | awk '{printf \"%s %s  %8.1f MB  %s\\n\", \$1, \$2, \$3/1048576, \$4}'; echo; df -h . | tail -1"
+  local d
+  for d in "$DEST" "$WATCH_DEST"; do echo "== $d"; status_of "$d"; echo; done
+}
+
+status_of() {
+  nas "cd '$1' && cat last-backup.txt 2>/dev/null; find . -name '*.zst' -printf '%TY-%Tm-%Td %TH:%TM  %10s  %p\n' | sort | awk '{printf \"%s %s  %8.1f MB  %s\\n\", \$1, \$2, \$3/1048576, \$4}'; echo; df -h . | tail -1"
 }
 
 install() {
@@ -128,17 +155,19 @@ install() {
 case "${1:-all}" in
   --status) status; exit 0 ;;
   --install) install; exit 0 ;;
-  production|evolution|all) WHAT=${1:-all} ;;
-  *) echo "usage: backup [production|evolution|all | --status | --install]"; exit 1 ;;
+  production|evolution|watchlist|all) WHAT=${1:-all} ;;
+  *) echo "usage: backup [production|evolution|watchlist|all | --status | --install]"; exit 1 ;;
 esac
 
 echo "backup $STAMP"
 FAILED=""
-if [ "$WHAT" != evolution ]; then production || FAILED="$FAILED production"; fi
-if [ "$WHAT" != production ]; then evolution || FAILED="$FAILED evolution"; fi
-if [ -n "$FAILED" ]; then
-  nas "echo 'last backup $STAMP: FAILED:$FAILED' > '$DEST/last-backup.txt'"
-  echo "FAILED:$FAILED"; exit 1
-fi
-nas "echo 'last backup $STAMP: $WHAT, complete' > '$DEST/last-backup.txt'"
+# Each part runs also when another one failed.
+case "$WHAT" in production|all) production || FAILED="$FAILED production" ;; esac
+case "$WHAT" in evolution|all) evolution || FAILED="$FAILED evolution" ;; esac
+case "$WHAT" in watchlist|all) watchlist || FAILED="$FAILED watchlist" ;; esac
+# The result is written in the dataset of each part that ran.
+RESULT="complete"; [ -z "$FAILED" ] || RESULT="FAILED:$FAILED"
+case "$WHAT" in production|evolution|all) nas "echo 'last backup $STAMP: $WHAT, $RESULT' > '$DEST/last-backup.txt'" ;; esac
+case "$WHAT" in watchlist|all) nas "echo 'last backup $STAMP: $WHAT, $RESULT' > '$WATCH_DEST/last-backup.txt'" ;; esac
+if [ -n "$FAILED" ]; then echo "FAILED:$FAILED"; exit 1; fi
 echo "Done."
