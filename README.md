@@ -12,7 +12,7 @@ Every script says in its first lines what it does and how to call it; this page 
 | Machine | Address | Role | What it does | Its data (on its own disk) |
 | --- | --- | --- | --- | --- |
 | thinkcenter-01 | 10.10.10.101 | poker | Production: the beta server, without `--dev`. Friends reach it over Tailscale, port 18080 only. | /var/lib/poker (poker.db, uploads) |
-| thinkcenter-02 | 10.10.10.102 | poker | Development: the same server with `--dev`. Every release runs here first. | /var/lib/poker (test data, disposable) |
+| thinkcenter-02 | 10.10.10.102 | watchlist | The market events and news page (`~/watchlist`), port 18090. Until 2026-11-20 it was the poker development server; that service is stopped and disabled, its files are kept. | /var/lib/watchlist (watchlist.db); /var/lib/poker (old test data) |
 | thinkcenter-03 | 10.10.10.103 | evolve | Bot evolution without end (`poker-evolve.service`). | /var/lib/poker-evolve/RUN (run.db, logs) |
 
 All three are Intel i3-6100T (2 cores, 4 threads), 8 GB, a 256 GB disk. MAAS cannot switch them on or off: a
@@ -72,6 +72,17 @@ fetch-bots prints the average prize and the variety of the set; read that line b
 
 The run goes on where it stopped after every restart. It has no end: stop it with a setting or
 `sudo systemctl stop poker-evolve` on the machine. A new RUN name starts a new run.
+
+**The watchlist (market events and news page) on thinkcenter-02**
+
+    roles/watchlist/make-release        # builds ~/watchlist at its HEAD -> releases/watchlist/<commit>, 'current'
+    ./update-role thinkcenter-02        # installs it; the database and /etc/watchlist/watchlist.env are kept
+
+The page is http://10.10.10.102:18090/ . The two secrets (the SEC contact address, the model server key) are in
+/etc/watchlist/watchlist.env on the machine only. Since 2026-11-20 no machine is a poker development server:
+`./promote` and the "development server" steps above do not work until one is chosen again (to give
+thinkcenter-02 back: set `ROLE=poker` in /etc/homelab/deploy.env there, stop the two watchlist services, then
+`./update-role thinkcenter-02`).
 
 **Backups**
 

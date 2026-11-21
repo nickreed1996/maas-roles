@@ -1,0 +1,37 @@
+#!/bin/bash
+# Build the watchlist service and put a release in releases/watchlist/<commit>/, with 'current' pointing to it.
+# Usage: roles/watchlist/make-release [path to the watchlist repository]
+# The release holds everything the machine needs (the machine installs no package from the internet
+# except python3-venv by apt): the Python package, the built Vue client, and a wheelhouse of the Python
+# dependencies. The wheels are built in the 'watchlist-dev' Docker image (Ubuntu 24.04, Python 3.12:
+# the same as the ThinkCentres; this VM has no pip). releases/ is not in git. ./publish copies it.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+SRC=${1:-$HOME/watchlist}
+KEEP=3   # releases to keep
+
+[ -z "$(git -C "$SRC" status --porcelain)" ] || { echo "Uncommitted changes in $SRC. Commit first."; exit 1; }
+VERSION=$(git -C "$SRC" rev-parse --short HEAD)
+OUT=$PWD/releases/watchlist/$VERSION
+
+docker image inspect watchlist-dev >/dev/null 2>&1 \
+  || docker build -q -t watchlist-dev -f "$SRC/deploy/dev.Dockerfile" "$SRC/deploy" >/dev/null
+
+(cd "$SRC/frontend" && npm ci --no-audit --no-fund --silent && npm run build --silent) | tail -3
+(cd "$SRC/backend" && "$SRC/.venv/bin/pytest" -q | tail -1)
+
+rm -rf "$OUT"
+mkdir -p "$OUT/wheels"
+cp -r "$SRC/backend/watchlist" "$OUT/watchlist"
+find "$OUT/watchlist" -name __pycache__ -prune -exec rm -rf {} +
+cp -r "$SRC/frontend/dist" "$OUT/static"
+cp "$SRC/backend/requirements.txt" "$SRC/deploy/watchlist-web.service" "$SRC/deploy/watchlist-worker.service" "$OUT/"
+docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$OUT:/out" watchlist-dev \
+  python3 -m pip wheel -q --no-cache-dir -r /out/requirements.txt -w /out/wheels
+echo "$VERSION" > "$OUT/VERSION"
+ln -sfn "$VERSION" releases/watchlist/current
+
+# (grep ends with 1 when there is no old release: that is not an error.)
+{ ls -1dt releases/watchlist/*/ | grep -v -e "/$VERSION/" -e "/current/" || true; } | tail -n +"$KEEP" | xargs -r rm -rf
+echo "Release $VERSION is current ($(ls "$OUT/wheels" | wc -l) wheels, $(du -sh "$OUT" | cut -f1)):"
+ls -l releases/watchlist/
