@@ -18,6 +18,11 @@ Every script says in its first lines what it does and how to call it; this page 
 All three are Intel i3-6100T (2 cores, 4 threads), 8 GB, a 256 GB disk. MAAS cannot switch them on or off: a
 release or a deploy needs the owner at the power button.
 
+The model server is not one of these roles. Since 2026-12-02 it is `compute-machine-01` (10.10.10.81:
+Threadripper 3990X, Radeon VII capped at 200 W), set up by hand with `compute/llama-server-setup.sh` (its first
+lines say how). The watchlist and the local agents use it at http://10.10.10.81:8080/v1. compute-machine-00
+(10.10.10.100) is gone: its parts went into compute-machine-01.
+
 Where things are kept:
 
 - **This VM**: the two git working copies, the built releases (`releases/`, not in git), and the Tailscale
@@ -32,7 +37,7 @@ Where things are kept:
 
 ## Rules
 
-- Never release or deploy `compute-machine-00`. A release erases a machine: `deploy-role` needs the owner's
+- Never release or deploy the compute machines (`compute-machine-01`, before it `compute-machine-00`). A release erases a machine: `deploy-role` needs the owner's
   word every time.
 - thinkcenter-01 changes only through `./promote`, and only when the owner says so.
 - `./update-role thinkcenter-02` may be run at any time. `./update-role thinkcenter-03` is the way to change

@@ -35,7 +35,7 @@ if [ ! -e /etc/watchlist/watchlist.env ]; then
 # Settings of the watchlist services. After a change: sudo systemctl restart watchlist-worker watchlist-web
 # SEC requires a contact email address in the User-Agent of every request to sec.gov (sent only there).
 SEC_CONTACT=
-# The key of the model server (llama-server on 10.10.10.100).
+# The key of the model server (llama-server on compute-machine-01, 10.10.10.81).
 LLM_API_KEY=
 ENV
   )
