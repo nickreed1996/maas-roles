@@ -19,8 +19,8 @@ All three are Intel i3-6100T (2 cores, 4 threads), 8 GB, a 256 GB disk. MAAS can
 release or a deploy needs the owner at the power button.
 
 The model server is not one of these roles. Since 2026-12-02 it is `compute-machine-01` (10.10.10.81:
-Threadripper 3990X, Radeon VII capped at 200 W), set up by hand with `compute/llama-server-setup.sh` (its first
-lines say how). The watchlist and the local agents use it at http://10.10.10.81:8080/v1. compute-machine-00
+Threadripper 3990X, Radeon VII capped at 200 W), rebuilt from a fresh deploy by hand with `compute/llama-server-setup.sh` (see
+`compute/README.md`: what it sets up and what it cannot capture). The watchlist and the local agents use it at http://10.10.10.81:8080/v1. compute-machine-00
 (10.10.10.100) is gone: its parts went into compute-machine-01.
 
 Where things are kept:
