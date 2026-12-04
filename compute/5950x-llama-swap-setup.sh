@@ -68,6 +68,13 @@ if [ -f /etc/systemd/system/llama-server.service ] || [ -d /etc/llama-server ]; 
     [ -d /etc/llama-server ] && mv /etc/llama-server "$bk/"
     echo "[llama-swap] old llama-server unit and settings moved to $bk"
 fi
+# The leftover gpu-hang-reboot timer still watches llama-server.service (now gone) and
+# 127.0.0.1:8080 (llama-swap listens on 10.10.10.100 only). It exits before rebooting when
+# that unit is missing, but leave it disabled until it is retargeted at llama-swap (compute/README.md).
+systemctl disable --now gpu-hang-reboot.timer 2>/dev/null || true
+if [ "$(timedatectl show -p Timezone --value 2>/dev/null || true)" != "America/Denver" ]; then
+    timedatectl set-timezone America/Denver
+fi
 
 # llama.cpp at the pinned commit, Vulkan build of llama-server only.
 if [ ! -d "$SRC/.git" ]; then git -c http.proxy=$PROXY clone -q https://github.com/ggml-org/llama.cpp "$SRC"; fi

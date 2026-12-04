@@ -52,10 +52,9 @@ MODEL_NFS=10.10.10.5:/mnt/network-archive-18TB/ai-models
 MODEL_MOUNT=/mnt/ai-models
 GPU_CAP_W=200          # owner, 2026-12-01 and 12-03: every GPU always runs at 200 W (the Radeon VII hangs at 250 W)
 # The GPUs by PCI slot (lspci -D | grep -i vga), each capped at GPU_CAP_W, clamped to the card's own limits (the RX 6750 XT's
-# firmware maximum is 200 W). A card that is not listed gets GPU_CAP_W too; the slots are the explicit record.
-GPU_SLOTS=(0000:23:00.0 0000:4b:00.0)      # 23:00.0 Radeon VII (1002:66af), 4b:00.0 RX 6750 XT (1002:73df), since 2026-12-03
-# llama-server sees only this GPU (the Radeon VII), chosen by PCI vendor:device ID through Mesa: the Vulkan index and the
-# DRM card number of the two cards change between boots. The 6750 XT is not used by the model (12 GB; no spare for it).
+# firmware maximum is 200 W). A card that is not listed gets GPU_CAP_W too; a listed slot that is not in the machine is skipped.
+GPU_SLOTS=(0000:23:00.0 0000:4b:00.0)      # 23:00.0 Radeon VII (1002:66af); 4b:00.0 RX 6750 XT (1002:73df), moved to the 5950X 2026-12-03, kept in the list so it is capped if put back
+# llama-server sees only this GPU (the Radeon VII), chosen by PCI vendor:device ID through Mesa, so a second card cannot become device 0.
 VK_DEVICE=1002:66af
 # -lm none pins the CPU-side weights (tens of GiB) in GPU-visible memory, whose limit is half the RAM. It worked with 125 GiB RAM
 # and failed with 94 GiB (amdgpu: Not enough memory for command submission): only used from this much RAM on.

@@ -13,9 +13,9 @@ Every script says in its first lines what it does and how to call it; this page 
 | --- | --- | --- | --- | --- |
 | thinkcenter-01 | 10.10.10.101 | poker | Production: the beta server, without `--dev`. Friends reach it over Tailscale, port 18080 only. | /var/lib/poker (poker.db, uploads) |
 | thinkcenter-02 | 10.10.10.102 | watchlist | The market events and news page (`~/watchlist`), port 18090. Until 2026-11-20 it was the poker development server; that service is stopped and disabled, its files are kept. | /var/lib/watchlist (watchlist.db); /var/lib/poker (old test data) |
-| thinkcenter-03 | 10.10.10.103 | evolve | Bot evolution without end (`poker-evolve.service`). | /var/lib/poker-evolve/RUN (run.db, logs) |
+| thinkcenter-03 | 10.10.10.103 | *(gone)* | Repurposed outside the lab on 2026-12-03. Still in MAAS as Deployed (system ID pgxnbe, last deploy 2026-10-30) until the owner releases or deletes it. Evolve has no machine until a new host is chosen. | previously /var/lib/poker-evolve/RUN |
 
-All three are Intel i3-6100T (2 cores, 4 threads), 8 GB, a 256 GB disk. MAAS cannot switch them on or off: a
+thinkcenter-01 and thinkcenter-02 are Intel i3-6100T (2 cores, 4 threads), 8 GB, a 256 GB disk. MAAS cannot switch them on or off: a
 release or a deploy needs the owner at the power button.
 
 The model server is not one of these roles. Since 2026-12-02 it is `compute-machine-01` (10.10.10.81:
@@ -40,8 +40,7 @@ Where things are kept:
 - Never release or deploy the compute machines (`compute-machine-01`, before it `compute-machine-00`). A release erases a machine: `deploy-role` needs the owner's
   word every time.
 - thinkcenter-01 changes only through `./promote`, and only when the owner says so.
-- `./update-role thinkcenter-02` may be run at any time. `./update-role thinkcenter-03` is the way to change
-  the evolution.
+- `./update-role thinkcenter-02` may be run at any time. Do not run `./update-role thinkcenter-03`: that machine has left the lab (2026-12-03). The evolve procedures below are parked until a new host is chosen.
 - Commit before `./publish`. No passwords, tokens or keys in this repository, the share or MAAS.
 - No SSH option that skips the host key check; a new host key is recorded with `./trust-host`.
 
