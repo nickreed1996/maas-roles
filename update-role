@@ -15,7 +15,7 @@ cd "$(dirname "$0")"
 MAAS_HOST=${MAAS_HOST:-maas}   # SSH alias on the Claude Code VM: nick@10.10.10.2
 MAAS_PROFILE=admin
 # The same list as in deploy-role. Never compute-machine-00.
-ALLOWED_HOSTS="thinkcenter-01 thinkcenter-02 thinkcenter-03"
+ALLOWED_HOSTS="thinkcenter-01 thinkcenter-02"
 
 CHECK=0
 if [ "${1:-}" = "-n" ]; then CHECK=1; shift; fi

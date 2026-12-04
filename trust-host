@@ -14,7 +14,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 MAAS_HOST=${MAAS_HOST:-maas}
 MAAS_PROFILE=admin
-ALLOWED_HOSTS="thinkcenter-01 thinkcenter-02 thinkcenter-03"   # the same list as deploy-role
+ALLOWED_HOSTS="thinkcenter-01 thinkcenter-02"   # the same list as deploy-role
 HOST=${1:?usage: trust-host <hostname>}
 case " $ALLOWED_HOSTS " in *" $HOST "*) ;; *) echo "Not allowed: $HOST"; exit 1;; esac
 

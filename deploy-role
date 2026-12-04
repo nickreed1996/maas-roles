@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 MAAS_HOST=${MAAS_HOST:-maas}   # SSH alias on the Claude Code VM: nick@10.10.10.2
 MAAS_PROFILE=admin
 # The only machines this script may release. Never compute-machine-00.
-ALLOWED_HOSTS="thinkcenter-01 thinkcenter-02 thinkcenter-03"
+ALLOWED_HOSTS="thinkcenter-01 thinkcenter-02"
 
 HOST=${1:?usage: deploy-role <hostname> <role> [series]}
 ROLE=${2:?usage: deploy-role <hostname> <role> [series]}

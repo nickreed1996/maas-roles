@@ -13,7 +13,8 @@
 #
 #   production/   thinkcenter-01: poker-STAMP.db.zst (the player database, checked with quick_check)
 #                 and uploads-STAMP.tar.zst. Kept: the newest 30 and every one of the 1st of a month.
-#   evolution/    thinkcenter-03, one directory for each run: run-STAMP.db.zst of a running run (the
+#   evolution/    parked (the last host was thinkcenter-03, removed 2026-12-04). When a new host is
+#                 set in EVOLVE: one directory for each run, run-STAMP.db.zst of a running run (the
 #                 newest 5 are kept), run-final.db.zst of a finished run (copied once), logs.tar.zst.
 #
 #
@@ -35,7 +36,7 @@ NAS_HOST=${NAS_HOST:-nas}
 MAAS_HOST=${MAAS_HOST:-maas}
 DEST=/mnt/network-archive-18TB/backups/battle-bots-poker
 PROD=thinkcenter-01
-EVOLVE=thinkcenter-03
+EVOLVE=   # none until a new evolve host is chosen (was thinkcenter-03)
 WATCH=thinkcenter-02
 WATCH_DEST=/mnt/network-archive-18TB/backups/watch-list
 KEEP_WATCH=30
@@ -106,6 +107,7 @@ production() {
 
 evolution() {
   local ip tmp=/var/tmp/bbp-backup-run.db data=/var/lib/poker-evolve run age dir
+  if [ -z "$EVOLVE" ]; then echo "evolution: skipped (no machine assigned)"; return 0; fi
   ip=$(address "$EVOLVE"); [ -n "$ip" ] || { echo "MAAS has no address for $EVOLVE"; return 1; }
   echo "evolution ($EVOLVE):"
   # A run whose database was not written for a day is finished.

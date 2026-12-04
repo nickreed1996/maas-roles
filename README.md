@@ -1,6 +1,6 @@
 # maas-roles: the machines of Battle Bots Poker
 
-As of 2026-11-20. This repository installs and runs the three ThinkCentres. The game itself is in
+As of 2026-12-04. This repository installs and runs the two ThinkCentres still in the lab. The game itself is in
 `~/src/battle-bots-poker` (read its `docs/README.md` first, and `docs/resume.md` to pick the project up again).
 How MAAS, the NAS and this repository were set up, and the owner's ground rules, are in
 `~/HANDOFF-maas-deploy.md` on the Claude Code VM.
@@ -13,9 +13,8 @@ Every script says in its first lines what it does and how to call it; this page 
 | --- | --- | --- | --- | --- |
 | thinkcenter-01 | 10.10.10.101 | poker | Production: the beta server, without `--dev`. Friends reach it over Tailscale, port 18080 only. | /var/lib/poker (poker.db, uploads) |
 | thinkcenter-02 | 10.10.10.102 | watchlist | The market events and news page (`~/watchlist`), port 18090. Until 2026-11-20 it was the poker development server; that service is stopped and disabled, its files are kept. | /var/lib/watchlist (watchlist.db); /var/lib/poker (old test data) |
-| thinkcenter-03 | 10.10.10.103 | *(gone)* | Repurposed outside the lab on 2026-12-03. Still in MAAS as Deployed (system ID pgxnbe, last deploy 2026-10-30) until the owner releases or deletes it. Evolve has no machine until a new host is chosen. | previously /var/lib/poker-evolve/RUN |
 
-thinkcenter-01 and thinkcenter-02 are Intel i3-6100T (2 cores, 4 threads), 8 GB, a 256 GB disk. MAAS cannot switch them on or off: a
+thinkcenter-03 (MAAS id pgxnbe, 10.10.10.103) was repurposed outside the lab on 2026-12-03 and deleted from MAAS on 2026-12-04; the record is in `notes/retired-thinkcenter-03.md`. Evolve has no machine until a new host is chosen. thinkcenter-01 and thinkcenter-02 are Intel i3-6100T (2 cores, 4 threads), 8 GB, a 256 GB disk. MAAS cannot switch them on or off: a
 release or a deploy needs the owner at the power button.
 
 The model server is not one of these roles. Since 2026-12-02 it is `compute-machine-01` (10.10.10.81:
@@ -40,7 +39,7 @@ Where things are kept:
 - Never release or deploy the compute machines (`compute-machine-01`, before it `compute-machine-00`). A release erases a machine: `deploy-role` needs the owner's
   word every time.
 - thinkcenter-01 changes only through `./promote`, and only when the owner says so.
-- `./update-role thinkcenter-02` may be run at any time. Do not run `./update-role thinkcenter-03`: that machine has left the lab (2026-12-03). The evolve procedures below are parked until a new host is chosen.
+- `./update-role thinkcenter-02` may be run at any time. The evolve procedures below are parked until a new host is chosen.
 - Commit before `./publish`. No passwords, tokens or keys in this repository, the share or MAAS.
 - No SSH option that skips the host key check; a new host key is recorded with `./trust-host`.
 
@@ -71,12 +70,18 @@ fetch-bots prints the average prize and the variety of the set; read that line b
 
 **The evolution**
 
-    ssh ubuntu@10.10.10.103 evolve-status      # generation, speed, disk, the newest comparison
-    $EDITOR roles/evolve/evolve.conf           # settings; commit; ./update-role thinkcenter-03
-    roles/evolve/make-release                  # new bot code; then ./update-role thinkcenter-03
+Parked: the last host was thinkcenter-03, which left the lab on 2026-12-03
+(`notes/retired-thinkcenter-03.md`). The `evolve` role, `roles/evolve/make-release`,
+and `roles/poker/fetch-bots` stay in this repository. Point them at a new host
+before running them again (`EVOLVE_HOST` for fetch-bots; set `EVOLVE` in `backup`;
+add the hostname to the allow lists in `deploy-role`, `update-role` and `trust-host`).
 
-The run goes on where it stopped after every restart. It has no end: stop it with a setting or
-`sudo systemctl stop poker-evolve` on the machine. A new RUN name starts a new run.
+When a host is chosen: `ssh ubuntu@<host> evolve-status` for generation, speed,
+disk and the newest comparison; edit `roles/evolve/evolve.conf`, commit, and
+`./update-role <host>`; a new bot build is `roles/evolve/make-release` then
+`./update-role <host>`. The run goes on where it stopped after every restart.
+It has no end: stop it with a setting or `sudo systemctl stop poker-evolve` on
+the machine. A new RUN name starts a new run.
 
 **The watchlist (market events and news page) on thinkcenter-02**
 

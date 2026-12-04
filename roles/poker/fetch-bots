@@ -10,7 +10,11 @@ cd "$(dirname "$0")/../.."
 GEN=
 if [ "${1:-}" = "-g" ]; then GEN=$2; shift 2; fi
 SRC=${1:-$HOME/src/battle-bots-poker}
-HOST=${EVOLVE_HOST:-ubuntu@10.10.10.103}   # thinkcenter-03
+if [ -z "${EVOLVE_HOST:-}" ]; then
+  echo "fetch-bots: no evolution server (thinkcenter-03 was removed on 2026-12-04). Set EVOLVE_HOST when a new host is chosen."
+  exit 1
+fi
+HOST=$EVOLVE_HOST
 BOTS=${BOTS:-1000}
 FROM=${FROM:-2500}   # variety: the set is chosen among this many of the best (poker_evolve export --from)
 
