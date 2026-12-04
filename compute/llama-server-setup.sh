@@ -50,7 +50,16 @@ MODEL_FILES=(
 # is mounted read-only, for the copy only.
 MODEL_NFS=10.10.10.5:/mnt/network-archive-18TB/ai-models
 MODEL_MOUNT=/mnt/ai-models
-GPU_CAP_W=200          # owner, 2026-12-01: the Radeon VII always runs at 200 W (it hangs at 250 W)
+GPU_CAP_W=200          # owner, 2026-12-01 and 12-03: every GPU always runs at 200 W (the Radeon VII hangs at 250 W)
+# The GPUs by PCI slot (lspci -D | grep -i vga), each capped at GPU_CAP_W, clamped to the card's own limits (the RX 6750 XT's
+# firmware maximum is 200 W). A card that is not listed gets GPU_CAP_W too; the slots are the explicit record.
+GPU_SLOTS=(0000:23:00.0 0000:4b:00.0)      # 23:00.0 Radeon VII (1002:66af), 4b:00.0 RX 6750 XT (1002:73df), since 2026-12-03
+# llama-server sees only this GPU (the Radeon VII), chosen by PCI vendor:device ID through Mesa: the Vulkan index and the
+# DRM card number of the two cards change between boots. The 6750 XT is not used by the model (12 GB; no spare for it).
+VK_DEVICE=1002:66af
+# -lm none pins the CPU-side weights (tens of GiB) in GPU-visible memory, whose limit is half the RAM. It worked with 125 GiB RAM
+# and failed with 94 GiB (amdgpu: Not enough memory for command submission): only used from this much RAM on.
+LM_NONE_MIN_KB=125000000
 PROXY=http://10.10.10.2:8000    # the lab has no internet but this proxy (MAAS); apt gets it from curtin
 SRC=/opt/llama.cpp
 TIMEZONE=America/Denver
@@ -147,16 +156,107 @@ if [ "$DRY" = 1 ] || [ "$(timedatectl show -p Timezone --value)" != "$TIMEZONE" 
 fi
 
 # ---- The GPU power cap, the CPU governor -------------------------------------------------------------------
-# The GPU power cap, set at every boot before the server starts.
+# The GPU power caps, set at every boot before the server starts: one cap per card, by PCI slot, clamped to the card's
+# limits and logged (journalctl -u gpu-power-cap).
+put 0755 root:root /usr/local/sbin/gpu-power-cap <<'EOF'
+#!/bin/sh
+# Cap the power of every AMD GPU, one card at a time, by its PCI slot (the DRM card number and the Vulkan
+# index change between boots, the slot does not). Run at boot by gpu-power-cap.service, before llama-server.
+#   gpu-power-cap [--default WATTS] [SLOT=WATTS ...]      e.g. gpu-power-cap --default 200 0000:23:00.0=200
+# A card that is not listed gets the default. The value is clamped to the card's own limits
+# (power1_cap_min / power1_cap_max in its hwmon: the RX 6750 XT cannot go above 200 W, the Radeon VII to 250 W),
+# written, read back, and logged (journalctl -u gpu-power-cap). Exit 1 if a card did not take its cap or no card
+# was capped at all: llama-server must never start on an uncapped Radeon VII (it hangs at 250 W).
+# Testing only: PCI_DIR (default /sys/bus/pci/devices) and WAIT (seconds to wait for listed cards, default 60).
+set -u
+PCI_DIR=${PCI_DIR:-/sys/bus/pci/devices}
+WAIT=${WAIT:-60}
+DEFAULT_W=200
+SLOTS=""
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    --default) DEFAULT_W=$2; shift ;;
+    *=*) SLOTS="$SLOTS $1" ;;
+    *) echo "gpu-power-cap: unknown argument: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+# is_gpu DIR: an AMD (1002) display-class PCI device
+is_gpu() {
+  [ "$(cat "$1/vendor" 2>/dev/null)" = 0x1002 ] || return 1
+  case $(cat "$1/class" 2>/dev/null) in 0x03*) return 0 ;; esac
+  return 1
+}
+# capfile SLOT: the power1_cap file of that card ("" while its driver has not created it yet)
+capfile() {
+  for f in "$PCI_DIR/$1"/hwmon/hwmon*/power1_cap; do [ -f "$f" ] && { echo "$f"; return; }; done
+  echo ""
+}
+
+# The listed cards may be probed a little after this unit starts: wait for them.
+i=0
+while [ "$i" -lt "$WAIT" ]; do
+  missing=0
+  for s in $SLOTS; do
+    [ -d "$PCI_DIR/${s%%=*}" ] && [ -z "$(capfile "${s%%=*}")" ] && missing=1
+  done
+  [ "$missing" = 0 ] && break
+  sleep 1; i=$((i + 1))
+done
+
+rc=0
+capped=0
+for slot in $SLOTS; do
+  [ -d "$PCI_DIR/${slot%%=*}" ] || echo "gpu-power-cap: ${slot%%=*} is listed but not in this machine: skipped"
+done
+for dir in "$PCI_DIR"/*; do
+  is_gpu "$dir" || continue
+  slot=$(basename "$dir")
+  watts=$DEFAULT_W
+  for s in $SLOTS; do [ "${s%%=*}" = "$slot" ] && watts=${s#*=}; done
+  id="$(cat "$dir/vendor" | sed 's/0x//'):$(cat "$dir/device" | sed 's/0x//')"
+  f=$(capfile "$slot")
+  if [ -z "$f" ]; then
+    echo "gpu-power-cap: $slot ($id): no power1_cap (driver not loaded?): NOT capped"
+    rc=1; continue
+  fi
+  hw=$(dirname "$f")
+  min=$(cat "$hw/power1_cap_min" 2>/dev/null || echo 0)
+  max=$(cat "$hw/power1_cap_max" 2>/dev/null || echo 0)
+  before=$(cat "$f")
+  want=$((watts * 1000000))
+  note=""
+  if [ "$want" -lt "$min" ]; then want=$min; note=" (clamped up to the card's minimum)"; fi
+  if [ "$max" -gt 0 ] && [ "$want" -gt "$max" ]; then want=$max; note=" (clamped down to the card's maximum)"; fi
+  if ! echo "$want" > "$f" 2>/dev/null; then
+    echo "gpu-power-cap: $slot ($id): writing $f FAILED, still $((before / 1000000)) W"
+    rc=1; continue
+  fi
+  after=$(cat "$f")
+  if [ "$after" = "$want" ]; then
+    echo "gpu-power-cap: $slot ($id): asked $watts W, cap was $((before / 1000000)) W, now $((after / 1000000)) W$note [limits $((min / 1000000))-$((max / 1000000)) W]"
+    capped=$((capped + 1))
+  else
+    echo "gpu-power-cap: $slot ($id): wrote $((want / 1000000)) W but it reads $((after / 1000000)) W: NOT capped"
+    rc=1
+  fi
+done
+if [ "$capped" = 0 ]; then echo "gpu-power-cap: no AMD GPU capped"; rc=1; fi
+exit $rc
+EOF
+GPU_CAPS=""
+for slot in "${GPU_SLOTS[@]}"; do GPU_CAPS="$GPU_CAPS $slot=$GPU_CAP_W"; done
 put 0644 root:root /etc/systemd/system/gpu-power-cap.service <<EOF
 [Unit]
-Description=Cap the GPU at $GPU_CAP_W W (owner 2026-12-01: the Radeon VII hot spot passes 120 C and it hangs at 250 W)
-After=systemd-modules-load.service
+Description=Cap every GPU at $GPU_CAP_W W, card by card by PCI slot (owner 2026-12-03: the Radeon VII hangs at 250 W and its hot spot passes 120 C; the RX 6750 XT's firmware maximum is 200 W)
+After=systemd-modules-load.service systemd-udevd.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c "for f in /sys/class/drm/card*/device/hwmon/hwmon*/power1_cap; do echo $((GPU_CAP_W * 1000000)) > \$f; done"
+ExecStart=/usr/local/sbin/gpu-power-cap --default $GPU_CAP_W$GPU_CAPS
 
 [Install]
 WantedBy=multi-user.target
@@ -405,7 +505,8 @@ fi
 # - one worker thread pinned to each physical core (-Cr, --cpu-strict 1): unpinned, two of the 64 threads
 #   sometimes share a core and every step waits for them (generation fell from 12.8 to 8.7 t/s at random);
 # - the model loaded into RAM, not memory-mapped (-lm none): the CPU-side experts then sit in pinned
-#   memory and reach the GPU faster, so prompts are 10-35% faster. Loading takes ~35 s instead of ~12 s;
+#   memory and reach the GPU faster, so prompts are 10-35% faster. Loading takes ~35 s instead of ~12 s.
+#   Needs the RAM: with 94 GiB it fails, see LM_NONE_MIN_KB;
 # - --poll 100: the workers spin a little longer between steps (a prompt beside a generation ~9% faster).
 # Tried and rejected: -ub 2048/3072, GGML_OP_OFFLOAD_MIN_BATCH, --no-host (each put the server in the
 # slow state above), --no-op-offload (slower from ~1,400 prompt tokens up), CPU-only, other -t values.
@@ -417,9 +518,24 @@ if [ "$FIRST_THREADS" = "$(seq -s ' ' 0 $((CORES - 1))) " ]; then
 else
     say "WARNING: the CPU numbering is not 'one thread of each core first': the threads are not pinned"
 fi
+# -lm none only with enough RAM (see LM_NONE_MIN_KB). Without it the model is memory-mapped: prompts 10-35% slower, it loads.
+MEMTOTAL_KB=${MEMTOTAL_KB:-$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)}
+EXTRA=""
+LM_NOTE=""
+if [ -n "$PIN" ]; then EXTRA=" $PIN"; fi
+if [ "$MEMTOTAL_KB" -ge "$LM_NONE_MIN_KB" ]; then
+    EXTRA="$EXTRA -lm none"
+else
+    LM_NOTE="# No -lm none here: this machine has $((MEMTOTAL_KB / 1048576)) GiB RAM, and -lm none pins the CPU-side weights (tens of GiB) in GPU-visible memory,
+# whose limit is half the RAM (amdgpu: Not enough memory for command submission). It needs ~120 GiB RAM or amdgpu.gttsize (compute/README.md).
+"
+    say "WARNING: $((MEMTOTAL_KB / 1048576)) GiB RAM: no -lm none (prompts ~10-35% slower); the model is memory-mapped"
+fi
 put 0644 root:root /etc/llama-server/llama-server.env <<EOF
 # Settings of llama-server. After a change: sudo systemctl restart llama-server
-LLAMA_ARGS=-m $MODEL --alias qwen3.8-flash --host 0.0.0.0 --port 8080 --api-key-file /etc/llama-server/api-key -c 131072 -np 4 --kv-unified --no-cache-idle-slots --slot-save-path /srv/kv-cache -ngl 99 -ncmoe 44 -fa on -b 4096 -ub 4096 -ctk q8_0 -ctv q8_0 -t $CORES $PIN -lm none --poll 100
+${LM_NOTE}LLAMA_ARGS=-m $MODEL --alias qwen3.8-flash --host 0.0.0.0 --port 8080 --api-key-file /etc/llama-server/api-key -c 131072 -np 4 --kv-unified --no-cache-idle-slots --slot-save-path /srv/kv-cache -ngl 99 -ncmoe 44 -fa on -b 4096 -ub 4096 -ctk q8_0 -ctv q8_0 -t $CORES$EXTRA --poll 100
+# llama-server sees only the Radeon VII (PCI $VK_DEVICE), whatever the Vulkan index or DRM card number of the two GPUs is this boot.
+MESA_VK_DEVICE_SELECT=$VK_DEVICE!
 EOF
 if [ "$PUT_CHANGED" = 1 ]; then LLAMA_CHANGED=1; fi
 

@@ -31,7 +31,7 @@ key, then every client must get it), `--replace-key`, `--verify-model`, `--skip-
 | --- | --- |
 | Packages | build tools, cmake, ninja, git, curl, rsync, nfs-common, Vulkan (libvulkan-dev, glslc, glslang-tools, spirv-headers, mesa-vulkan-drivers, vulkan-tools), lm-sensors, numactl, hwloc, pciutils. Apt gets the lab proxy from MAAS (curtin). |
 | Time zone | America/Denver |
-| `gpu-power-cap.service` | the Radeon VII at 200 W at every boot, before the server (it hangs at 250 W). The script refuses to start without an amdgpu power cap. |
+| `gpu-power-cap.service`, `/usr/local/sbin/gpu-power-cap` | every GPU at 200 W at every boot, before the server, one cap per card by PCI slot (Radeon VII 23:00.0, RX 6750 XT 4b:00.0), clamped to the card's own limits (6750 XT: 188-200 W, Radeon VII: up to 250 W), read back and logged (`journalctl -u gpu-power-cap`). The Radeon VII hangs at 250 W. The script refuses to start without an amdgpu power cap. |
 | `cpu-performance.service` | CPU governor `performance` at every boot |
 | `sp5100-tco-load.service`, `system.conf.d/watchdog.conf` | the AMD hardware watchdog: a hung kernel is reset after 60 s, a stuck shutdown after 10 min |
 | `gpu-hang-reboot.timer` + `/usr/local/sbin/gpu-hang-reboot` | every minute: if `/health` has been down for 15 min, the unit is active and the kernel log shows `amdgpu_job_timedout` (or a thread is in D state), reboot by sysrq (at most once per 6 h). Log: `/var/log/gpu-hang-reboot.log` |
@@ -39,19 +39,31 @@ key, then every client must get it), `--replace-key`, `--verify-model`, `--skip-
 | Model | `Qwen3.8-Flash-Next-UD-IQ4_XS` (3 GGUF files, 88 GB) copied by rsync from the NAS NFS export `10.10.10.5:/mnt/network-archive-18TB/ai-models` (mounted read-only for the copy, unmounted after) to `/srv/models`. Sizes and SHA-256 are checked against the values in the script. |
 | llama.cpp | `/opt/llama.cpp` at commit 78a8ae14b (b11868), `cmake -G Ninja -DGGML_VULKAN=ON -DGGML_NATIVE=ON`, only the `llama-server` target; git and the proxy as in the lab (`http://10.10.10.2:8000`) |
 | API key | `/etc/llama-server/api-key` (root:llama 0640): installed from `--api-key-file`, or generated with `--generate-key`; an existing key is kept. Without one the server stays down. The key is never in git or in the script's output. |
-| `/etc/llama-server/llama-server.env`, `llama-server.service` | the production settings (pool, slots, `-ncmoe 44`, `-ctk/-ctv q8_0`, core pinning `-Cr 0-63 --cpu-strict 1`, `-lm none`, `--poll 100`); the reasons are in the script |
+| `/etc/llama-server/llama-server.env`, `llama-server.service` | the production settings (pool, slots, `-ncmoe 44`, `-ctk/-ctv q8_0`, core pinning `-Cr 0-63 --cpu-strict 1`, `--poll 100`, and `-lm none` only with enough RAM, see below); `MESA_VK_DEVICE_SELECT=1002:66af!` makes the Radeon VII the only GPU llama-server sees; the reasons are in the script |
 
-Checked on 2026-12-03 without touching compute-machine-01: the nine files above (units, env, watchdog, script) the
+## Two GPUs, 94 GiB RAM (2026-12-03)
+
+The owner added a Radeon RX 6750 XT (12 GB, 4b:00.0) next to the Radeon VII and the RAM is now 3 x 32 GB at 2666 MHz (94 GiB).
+
+- **Which GPU**: with two cards llama.cpp uses both by default, and the Vulkan index and the DRM card number change between boots
+  (`GGML_VK_VISIBLE_DEVICES` and `--device` take that index). The env file therefore sets `MESA_VK_DEVICE_SELECT=1002:66af!`: Mesa
+  then shows the program only the card with that PCI vendor:device ID, so the Vulkan device 0 is always the Radeon VII. The 6750 XT is idle (runtime-suspended).
+- **`-lm none` and the RAM**: `-lm none` pins the CPU-side weights (tens of GiB) in GPU-visible memory, and the amdgpu limit for that is half the RAM.
+  With 125 GiB RAM (limit 62 GiB) it worked; with 94 GiB (limit 47 GiB) the model load fails with `amdgpu: Not enough memory for
+  command submission` and `device lost`. The script leaves `-lm none` out below `LM_NONE_MIN_KB` (125,000,000 kB; not tested in between):
+  the model is then memory-mapped, it loads, and prompts are 10-35% slower. To get the speed back: more RAM, or raise the limit with the kernel
+  parameter `amdgpu.gttsize=<MiB>` (e.g. 80000, untested; needs a reboot and a change of `/etc/default/grub`), then add `-lm none` back.
+
+Checked on 2026-12-03 without touching compute-machine-01 (the file comparison was repeated after the two-GPU change): the ten files above (units, env, watchdog, scripts) the
 script writes are byte for byte the ones on the machine (read-only copy compared in a dry run), the CPU
-topology logic gives the same pinning, the three SHA-256 values were recomputed on the NAS copy, and the script
-passes `shellcheck`. It has not been run for real on a new machine yet: the apt, NFS-mount, rsync, build and
-systemd steps are untested until the first real redeploy.
+topology logic gives the same pinning, and the script passes `shellcheck`. It has not been run for real on a
+new machine yet (apt, NFS mount, build, systemd are only read, not executed).
 
 ## What the script cannot capture
 
 - **BIOS** (MSI TRX40 PRO 10G, AMI BIOS 1.81 of 2021-09-29). Settings can't be read from the OS. Known to be
   in effect: UEFI boot, Secure Boot off, SMT on, the GPU's 16 GB BAR is mapped (Above 4G Decoding / Resizable
-  BAR on). Also set by hand and not recorded anywhere: PXE/network boot first for MAAS, memory speed (XMP/DOCP),
+  BAR on). The memory runs at 2666 MHz since 2026-12-03 (the owner turned it down from its rated speed to make the machine boot with 3 x 32 GB). Also set by hand and not recorded anywhere: PXE/network boot first for MAAS,
   CPU boost/PBO, fan curves, what happens after a power loss. Save a BIOS profile to USB and note them next time you are in the BIOS.
 - **MAAS**: the address 10.10.10.81 and the DNS name belong to the machine's MAC in MAAS, not to the script;
   the SSH keys that may log in (`ubuntu`) come from the MAAS user's keys; MAAS cannot power this machine.
