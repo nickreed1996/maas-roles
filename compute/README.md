@@ -59,6 +59,21 @@ script writes are byte for byte the ones on the machine (read-only copy compared
 topology logic gives the same pinning, and the script passes `shellcheck`. It has not been run for real on a
 new machine yet (apt, NFS mount, build, systemd are only read, not executed).
 
+## ai.maas: one endpoint for all models, and the 5950X (2026-12-04)
+
+Two more pieces, both set up by hand like the compute machines themselves (never `deploy-role` them). Both use
+[llama-swap](https://github.com/mostlygeek/llama-swap) v278 (one pinned binary, SHA-256 checked in the scripts).
+
+| Where | What |
+| --- | --- |
+| `compute-machine-00` (the 5950X, 10.10.10.100: Ryzen 9 5950X, 32 GB, RX 6750 XT 12 GB at 200 W) | `5950x-llama-swap-setup.sh`: llama-swap on `10.10.10.100:8080` runs ONE llama-server at a time and swaps by the request's `model`. `qwen3.6-35b-a3b` (MoE, 3B active, `-ncmoe 20`, 65,536 tokens in one pool for 2 requests) is loaded at start and never unloaded; `qwen3-14b` (dense, all on the GPU, 40,960 tokens) loads when asked for (about 5 s with the file cached) and is unloaded after 10 min idle, then `llama-swap-warm.service` (checks every 20 s) loads the 35B again. `touch /etc/llama-swap/no-warm` pauses that. Key: `/etc/llama-swap/api-key` (root 0600, made by the script, never in git). Before the server starts `gpu-serve-prep` sets the GPU's `power/control` to `on` (with `auto` the card evicts its VRAM) and the CPU governor to `performance`. The old 180B `llama-server.service` of this machine is moved to `/root/backup-llama-server-*` by the script (it must never start there). Copy `compute/gpu-power-cap` beside the script. |
+| `lab-gateway` (10.10.10.2) | `ai-router-setup.sh`: llama-swap with no models of its own, only peers. `http://ai.maas:8080/v1` (or `http://10.10.10.2:8080/v1`) takes the OpenAI API, reads `model` and forwards (streaming too) to `qwen3.8-flash` on compute-machine-01 (10.10.10.81:8080) or to `qwen3.6-35b-a3b` / `qwen3-14b` on the 5950X, putting that backend's key in place of the client's. `/v1/models` lists all three (as `compute-machine-01/qwen3.8-flash`, ...; the plain names work in requests). One client key: `/etc/ai-router/client-key` (root 0600); the backend keys are copied into `/etc/ai-router/backend-*.key`. Service `ai-router`. The DNS name `ai.maas` is a MAAS DNS record (`maas lg dnsresources create fqdn=ai.maas ip_addresses=10.10.10.2`); MAAS owns ports 53, 80, 5240-5253 and 8000, so the router uses 8080. |
+
+Tests: `ai-e2e-test.py` (`echo KEY | python3 ai-e2e-test.py http://ai.maas:8080 qwen3-14b qwen3.6-35b-a3b qwen3.8-flash`): model list, request without key
+(401), a short completion of each model, streaming and not. The agents and the watchlist keep using compute-machine-01 directly
+(http://10.10.10.81:8080/v1); they are not changed.
+The `gpu-hang-reboot` timer of the 5950X is inert there (it watches `llama-server.service`, which is gone).
+
 ## What the script cannot capture
 
 - **BIOS** (MSI TRX40 PRO 10G, AMI BIOS 1.81 of 2021-09-29). Settings can't be read from the OS. Known to be

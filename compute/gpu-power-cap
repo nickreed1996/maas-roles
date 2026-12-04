@@ -1,0 +1,77 @@
+#!/bin/sh
+# Cap the power of every AMD GPU, one card at a time, by its PCI slot.
+#   gpu-power-cap [--default WATTS] [SLOT=WATTS ...]
+set -u
+PCI_DIR=${PCI_DIR:-/sys/bus/pci/devices}
+WAIT=${WAIT:-60}
+DEFAULT_W=200
+SLOTS=""
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    --default) DEFAULT_W=$2; shift ;;
+    *=*) SLOTS="$SLOTS $1" ;;
+    *) echo "gpu-power-cap: unknown argument: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+is_gpu() {
+  [ "$(cat "$1/vendor" 2>/dev/null)" = 0x1002 ] || return 1
+  case $(cat "$1/class" 2>/dev/null) in 0x03*) return 0 ;; esac
+  return 1
+}
+capfile() {
+  for f in "$PCI_DIR/$1"/hwmon/hwmon*/power1_cap; do [ -f "$f" ] && { echo "$f"; return; }; done
+  echo ""
+}
+
+i=0
+while [ "$i" -lt "$WAIT" ]; do
+  missing=0
+  for s in $SLOTS; do
+    [ -d "$PCI_DIR/${s%%=*}" ] && [ -z "$(capfile "${s%%=*}")" ] && missing=1
+  done
+  [ "$missing" = 0 ] && break
+  sleep 1; i=$((i + 1))
+done
+
+rc=0
+capped=0
+for slot in $SLOTS; do
+  [ -d "$PCI_DIR/${slot%%=*}" ] || echo "gpu-power-cap: ${slot%%=*} is listed but not in this machine: skipped"
+done
+for dir in "$PCI_DIR"/*; do
+  is_gpu "$dir" || continue
+  slot=$(basename "$dir")
+  watts=$DEFAULT_W
+  for s in $SLOTS; do [ "${s%%=*}" = "$slot" ] && watts=${s#*=}; done
+  id="$(cat "$dir/vendor" | sed "s/0x//"):$(cat "$dir/device" | sed "s/0x//")"
+  f=$(capfile "$slot")
+  if [ -z "$f" ]; then
+    echo "gpu-power-cap: $slot ($id): no power1_cap (driver not loaded?): NOT capped"
+    rc=1; continue
+  fi
+  hw=$(dirname "$f")
+  min=$(cat "$hw/power1_cap_min" 2>/dev/null || echo 0)
+  max=$(cat "$hw/power1_cap_max" 2>/dev/null || echo 0)
+  before=$(cat "$f")
+  want=$((watts * 1000000))
+  note=""
+  if [ "$want" -lt "$min" ]; then want=$min; note=" (clamped up to the card's minimum)"; fi
+  if [ "$max" -gt 0 ] && [ "$want" -gt "$max" ]; then want=$max; note=" (clamped down to the card's maximum)"; fi
+  if ! echo "$want" > "$f" 2>/dev/null; then
+    echo "gpu-power-cap: $slot ($id): writing $f FAILED, still $((before / 1000000)) W"
+    rc=1; continue
+  fi
+  after=$(cat "$f")
+  if [ "$after" = "$want" ]; then
+    echo "gpu-power-cap: $slot ($id): asked $watts W, cap was $((before / 1000000)) W, now $((after / 1000000)) W$note [limits $((min / 1000000))-$((max / 1000000)) W]"
+    capped=$((capped + 1))
+  else
+    echo "gpu-power-cap: $slot ($id): wrote $((want / 1000000)) W but it reads $((after / 1000000)) W: NOT capped"
+    rc=1
+  fi
+done
+if [ "$capped" = 0 ]; then echo "gpu-power-cap: no AMD GPU capped"; rc=1; fi
+exit $rc
