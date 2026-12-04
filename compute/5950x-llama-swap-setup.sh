@@ -68,10 +68,8 @@ if [ -f /etc/systemd/system/llama-server.service ] || [ -d /etc/llama-server ]; 
     [ -d /etc/llama-server ] && mv /etc/llama-server "$bk/"
     echo "[llama-swap] old llama-server unit and settings moved to $bk"
 fi
-# The leftover gpu-hang-reboot timer still watches llama-server.service (now gone) and
-# 127.0.0.1:8080 (llama-swap listens on 10.10.10.100 only). It exits before rebooting when
-# that unit is missing, but leave it disabled until it is retargeted at llama-swap (compute/README.md).
-systemctl disable --now gpu-hang-reboot.timer 2>/dev/null || true
+# gpu-hang-reboot is installed later in this script, pointed at llama-swap (not the old
+# llama-server.service). compute/README.md describes the thresholds.
 if [ "$(timedatectl show -p Timezone --value 2>/dev/null || true)" != "America/Denver" ]; then
     timedatectl set-timezone America/Denver
 fi
@@ -252,4 +250,41 @@ if [ $CHANGED = 1 ] || ! systemctl is-active -q llama-swap.service; then
     systemctl restart llama-swap.service
     systemctl restart llama-swap-warm.service
 fi
+
+# Watchdog: reboot only on a genuine GPU hang under llama-swap (15 min down window, hang
+# evidence required). Installed after the restart check so a watchdog-only change does not
+# reload the model. Source: compute/gpu-hang-reboot-llama-swap beside this script.
+if [ -f "$HERE/gpu-hang-reboot-llama-swap" ]; then
+    put 0755 /usr/local/sbin/gpu-hang-reboot < "$HERE/gpu-hang-reboot-llama-swap"
+elif [ ! -x /usr/local/sbin/gpu-hang-reboot ]; then
+    echo "Missing /usr/local/sbin/gpu-hang-reboot: copy compute/gpu-hang-reboot-llama-swap beside this script"
+    exit 1
+fi
+put 0644 /etc/systemd/system/gpu-hang-reboot.service <<'EOF'
+[Unit]
+Description=Reboot if the 6750 XT has hung under llama-swap (see /usr/local/sbin/gpu-hang-reboot)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/gpu-hang-reboot
+EOF
+put 0644 /etc/systemd/system/gpu-hang-reboot.timer <<'EOF'
+[Unit]
+Description=Check every minute for a GPU hang that took llama-swap down
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
+EOF
+# Stale state from the old llama-server.service watchdog must not count as 15 min down.
+rm -f /run/gpu-hang-reboot/down-since /run/gpu-hang-reboot/logged-nogpu /run/gpu-hang-reboot/logged-gap
+rm -f /run/gpu-hang-reboot.down-since
+install -d -m 0755 /run/gpu-hang-reboot /var/lib/gpu-hang-reboot
+systemctl daemon-reload
+systemctl enable --now gpu-hang-reboot.timer > /dev/null
+
 echo "[llama-swap] done: $LISTEN (key: /etc/llama-swap/api-key). The default model takes ~20-60 s to load; check: systemctl status llama-swap"

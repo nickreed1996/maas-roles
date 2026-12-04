@@ -86,51 +86,39 @@ Two more pieces, both set up by hand like the compute machines themselves (never
 
 | Where | What |
 | --- | --- |
-| `compute-machine-00` (the 5950X, 10.10.10.100: Ryzen 9 5950X, 32 GB, RX 6750 XT 12 GB at 200 W) | `5950x-llama-swap-setup.sh`: llama-swap on `10.10.10.100:8080` runs ONE llama-server at a time and swaps by the request's `model`. `qwen3.6-35b-a3b` (MoE, 3B active, `-ncmoe 20`, 65,536 tokens in one pool for 2 requests) is loaded at start and never unloaded; `qwen3-14b` (dense, all on the GPU, 40,960 tokens) loads when asked for (about 5 s with the file cached) and is unloaded after 10 min idle, then `llama-swap-warm.service` (checks every 20 s) loads the 35B again. `touch /etc/llama-swap/no-warm` pauses that. Key: `/etc/llama-swap/api-key` (root 0600, made by the script, never in git). Before the server starts `gpu-serve-prep` sets the GPU's `power/control` to `on` (with `auto` the card evicts its VRAM) and the CPU governor to `performance`. The old 180B `llama-server.service` of this machine is moved to `/root/backup-llama-server-*` by the script (it must never start there). Copy `compute/gpu-power-cap` beside the script. |
+| `compute-machine-00` (the 5950X, 10.10.10.100: Ryzen 9 5950X, 32 GB, RX 6750 XT 12 GB at 200 W) | `5950x-llama-swap-setup.sh`: llama-swap on `10.10.10.100:8080` runs ONE llama-server at a time and swaps by the request's `model`. `qwen3.6-35b-a3b` (MoE, 3B active, `-ncmoe 20`, 65,536 tokens in one pool for 2 requests) is loaded at start and never unloaded; `qwen3-14b` (dense, all on the GPU, 40,960 tokens) loads when asked for (about 5 s with the file cached) and is unloaded after 10 min idle, then `llama-swap-warm.service` (checks every 20 s) loads the 35B again. `touch /etc/llama-swap/no-warm` pauses that. Key: `/etc/llama-swap/api-key` (root 0600, made by the script, never in git). Before the server starts `gpu-serve-prep` sets the GPU's `power/control` to `on` (with `auto` the card evicts its VRAM) and the CPU governor to `performance`. The old 180B `llama-server.service` of this machine is moved to `/root/backup-llama-server-*` by the script (it must never start there). `gpu-hang-reboot.timer` watches llama-swap (see below). Copy `compute/gpu-power-cap` and `compute/gpu-hang-reboot-llama-swap` beside the script. |
 | `lab-gateway` (10.10.10.2) | `ai-router-setup.sh`: llama-swap with no models of its own, only peers. `http://ai.maas:8080/v1` (or `http://10.10.10.2:8080/v1`) takes the OpenAI API, reads `model` and forwards (streaming too) to `qwen3.8-flash` on compute-machine-01 (10.10.10.81:8080) or to `qwen3.6-35b-a3b` / `qwen3-14b` on the 5950X, putting that backend's key in place of the client's. `/v1/models` lists all three (as `compute-machine-01/qwen3.8-flash`, ...; the plain names work in requests). One client key: `/etc/ai-router/client-key` (root 0600); the backend keys are copied into `/etc/ai-router/backend-*.key`. Service `ai-router`. The DNS name `ai.maas` is a MAAS DNS record (`maas lg dnsresources create fqdn=ai.maas ip_addresses=10.10.10.2`); MAAS owns ports 53, 80, 5240-5253 and 8000, so the router uses 8080. |
 
 Tests: `ai-e2e-test.py` (`echo KEY | python3 ai-e2e-test.py http://ai.maas:8080 qwen3-14b qwen3.6-35b-a3b qwen3.8-flash`): model list, request without key
 (401), a short completion of each model, streaming and not. The agents and the watchlist keep using compute-machine-01 directly
 (http://10.10.10.81:8080/v1); they are not changed.
-The leftover `gpu-hang-reboot` timer on the 5950X is disabled (2026-12-03 night). See below before pointing it at llama-swap.
+`5950x-llama-swap-setup.sh` installs and enables `gpu-hang-reboot.timer`, pointed at llama-swap (below).
 
 ## The 5950X gpu-hang-reboot timer
 
-The 5950X inherited `gpu-hang-reboot.timer` from its old 180B `llama-server.service`. The script runs every
-minute and reboots by sysrq only when all of these hold: `/health` has failed for 15 minutes, `llama-server.service`
-is `active` or `activating`, uptime is at least 30 minutes, a hang is visible (`amdgpu_job_timedout` this boot
-or a llama-server thread in D state), and there has been no automatic reboot in 6 hours.
+Retargeted at llama-swap on 2026-12-04. Every minute, `/usr/local/sbin/gpu-hang-reboot` (source:
+`compute/gpu-hang-reboot-llama-swap`, installed by `5950x-llama-swap-setup.sh`) reboots by sysrq only
+when all of these hold:
 
-That unit was removed by `5950x-llama-swap-setup.sh` (systemd `LoadState=not-found`). A missing unit makes
-`systemctl is-active` return `inactive`, so the script exits before any reboot: a missing service alone cannot
-cause a reboot. The health URL is still `http://127.0.0.1:8080/health`, but llama-swap listens only on
-`10.10.10.100:8080`, so that check would also fail if the unit test were ever removed. At 2026-12-04 05:21 UTC
-(before the old unit was taken out) the log recorded `health 000 for 25 min, service active, no GPU hang seen:
-not rebooting`.
+- `llama-swap.service` is `active` or `activating`. A planned `systemctl stop llama-swap` is left alone
+  and the down timer is cleared.
+- A problem has lasted **15 minutes**: `http://10.10.10.100:8080/health` (llama-swap; no key needed) is
+  not 200, or a running llama-server's localhost `/health` is not 200 (the proxy is up but upstream
+  inference is stuck), or a llama-server thread is in D state, or no llama-server is running while
+  `/etc/llama-swap/no-warm` is absent.
+- Hang evidence: `amdgpu_job_timedout`, a ring timeout, or `GPU reset` in the kernel log during the
+  down window (boot lines such as `amdgpu: ring gfx_0.0.0 uses VM inv eng` do not match), or a
+  llama-server thread currently in D state.
+- Uptime is at least 30 minutes, and this script has not automatically rebooted in 6 hours.
 
-The timer was disabled on 2026-12-03 night (`systemctl disable --now gpu-hang-reboot.timer`) so it cannot
-misfire later if a unit named `llama-server.service` is added again. `5950x-llama-swap-setup.sh` now does
-that disable itself. Do not re-enable the timer until it is retargeted and tested. compute-machine-01's
-timer is unchanged and should stay enabled.
+Model swaps (14B ↔ 35B, about 5–7 s), a 35B reload after idle (~35 s), and `llama-swap-warm` stay well
+under the 15-minute window. Do not shrink it. `touch /etc/llama-swap/no-warm` pauses the warmer; a
+missing model is then expected and is not treated as a hang. compute-machine-01's timer still watches
+`llama-server.service` on `127.0.0.1:8080` and is unchanged.
 
-To point the 5950X timer at llama-swap safely (do not do this until agreed):
-
-1. Leave the timer disabled while editing.
-2. Watch `llama-swap.service` (`active` or `activating`), not `llama-server.service`. A planned
-   `systemctl stop llama-swap` must still be left alone.
-3. Health-check `http://10.10.10.100:8080/health` (or also bind llama-swap to 127.0.0.1). `/health`
-   returns 200 without a key today.
-4. Treat model swaps as expected downtime: unloading the 14B and loading the 35B takes on the order of
-   half a minute. The current 15-minute down window is already comfortable; do not shrink it so a swap
-   or `llama-swap-warm` reload looks like a hang.
-5. For the D-state check, look at the llama-server child of llama-swap (or any llama-server thread), not
-   the MainPID of a removed unit.
-6. The 5950X copy of the script is an older variant than the one `llama-server-setup.sh` installs on
-   compute-machine-01 (different state paths, `llama-server.service` vs `llama-server`, `DRYRUN` vs
-   `DRY_RUN`). Retarget from a current copy, or port the compute-machine-01 script carefully.
-7. Run with `DRYRUN=1` (or `DRY_RUN=1` on the newer script) for at least one idle swap cycle and one
-   simulated health failure, and read `/var/log/gpu-hang-reboot.log`.
-8. Only then `systemctl enable --now gpu-hang-reboot.timer`.
+Testing: `DRY_RUN=1` (or `DRYRUN=1`, or `--dry-run`) logs instead of rebooting. Isolated checks:
+`sudo sh compute/gpu-hang-reboot-llama-swap-test.sh` (always dry-run; uses a temp state directory).
+Log: `/var/log/gpu-hang-reboot.log`. Disable: `systemctl disable --now gpu-hang-reboot.timer`.
 
 ## What the script cannot capture
 

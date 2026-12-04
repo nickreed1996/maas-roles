@@ -1,0 +1,205 @@
+#!/bin/sh
+# Reboot the 5950X (compute-machine-00) when the RX 6750 XT has hung under llama-swap.
+# Run every minute by gpu-hang-reboot.timer. Installed by compute/5950x-llama-swap-setup.sh.
+#
+# A hung GPU can leave llama-server stuck (often unkillable, threads in D state) while
+# llama-swap itself still answers, or take both down. This reboots by sysrq only when
+# ALL of these hold:
+#   - llama-swap.service is active or activating (a planned `systemctl stop llama-swap`
+#     is left alone; the down timer is cleared);
+#   - a problem has lasted DOWN_MIN minutes in a row: llama-swap /health is not 200, or
+#     a running llama-server's localhost /health is not 200 (proxy up, upstream stuck),
+#     or a llama-server thread is in D state, or no llama-server is running while
+#     /etc/llama-swap/no-warm is absent;
+#   - hang evidence: amdgpu_job_timedout, a ring timeout, or GPU reset in the kernel
+#     log during the down window, or a llama-server thread currently in D state;
+#   - uptime is at least UPTIME_MIN minutes; this script has not automatically rebooted
+#     in GAP_H hours (otherwise it only logs).
+#
+# Model swaps (14B <-> 35B, about 5-7 s), a 35B reload after idle (~35 s), and
+# llama-swap-warm stay well under DOWN_MIN (default 15 min). Do not shrink that window.
+# touch /etc/llama-swap/no-warm pauses the warmer; a missing model is then expected
+# and is not treated as a hang.
+#
+# A warm reset may not clear a hung AMD GPU (on this machine a Vega 20 once stuck in
+# POST): then only a power cycle helps. Log: /var/log/gpu-hang-reboot.log.
+#
+# Testing only: DRY_RUN=1 or DRYRUN=1 or --dry-run logs instead of rebooting.
+# HEALTH_URL, UNIT, DOWN_MIN, UPTIME_MIN, GAP_H, HANG_PATTERN, HANG_FILE, NO_WARM,
+# STATE_DIR / RUN / STATE / LOG override. Never print API keys; this script does not
+# read /etc/llama-swap/api-key.
+set -u
+
+HEALTH_URL=${HEALTH_URL:-http://10.10.10.100:8080/health}
+HEALTH_TIMEOUT=${HEALTH_TIMEOUT:-20}
+UNIT=${UNIT:-llama-swap.service}
+DOWN_MIN=${DOWN_MIN:-15}
+UPTIME_MIN=${UPTIME_MIN:-30}
+GAP_H=${GAP_H:-6}
+# Tight pattern: boot lines like "amdgpu: ring gfx_0.0.0 uses VM inv eng" must not match.
+HANG_PATTERN=${HANG_PATTERN:-amdgpu_job_timedout|ring [^[:space:]]+ timeout|GPU reset}
+NO_WARM=${NO_WARM:-/etc/llama-swap/no-warm}
+if [ -n "${STATE_DIR:-}" ]; then
+  RUN=$STATE_DIR/run
+  STATE=$STATE_DIR/state
+  LOG=$STATE_DIR/gpu-hang-reboot.log
+else
+  RUN=${RUN:-/run/gpu-hang-reboot}
+  STATE=${STATE:-/var/lib/gpu-hang-reboot}
+  LOG=${LOG:-/var/log/gpu-hang-reboot.log}
+fi
+
+dry=0
+case "${DRY_RUN:-${DRYRUN:-0}}" in
+  1|yes|true|YES|TRUE) dry=1 ;;
+esac
+[ "${1:-}" = --dry-run ] && dry=1
+
+now=$(date +%s)
+mkdir -p "$RUN" "$STATE"
+log() { echo "$(date '+%F %T %Z') $*" >> "$LOG"; logger -t gpu-hang-reboot "$*"; }
+
+# --- helpers ---
+
+service_state() {
+  systemctl is-active "$UNIT" 2>/dev/null || true
+}
+
+llama_server_pids() {
+  ps -C llama-server -o pid= 2>/dev/null || true
+}
+
+llama_server_d_state() {
+  ps -L -C llama-server -o stat= 2>/dev/null | grep -q '^D'
+}
+
+# Local /health of a running llama-server (the port llama-swap chose, 127.0.0.1).
+# Prints "ok", "fail", or "unknown" (process exists but the port could not be read).
+upstream_health() {
+  pid=$1
+  cmd=$(tr '\0' ' ' < /proc/"$pid"/cmdline 2>/dev/null || true)
+  port=$(printf '%s\n' "$cmd" | sed -n 's/.*--port[= ]\([0-9][0-9]*\).*/\1/p' | head -n 1)
+  if [ -z "$port" ]; then
+    echo unknown
+    return
+  fi
+  code=$(curl -s -m "$HEALTH_TIMEOUT" -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/health" || true)
+  if [ "$code" = 200 ]; then echo ok; else echo fail; fi
+}
+
+gpu_hang_in_log() {
+  since=$1
+  if [ -n "${HANG_FILE:-}" ]; then
+    [ -f "$HANG_FILE" ] || return 1
+    grep -Eq "$HANG_PATTERN" "$HANG_FILE"
+    return
+  fi
+  # A little before down-since, so a hang that caused the first failed check is included.
+  if [ "$since" -gt 120 ]; then since=$((since - 120)); fi
+  journalctl -k -b -q --no-pager --since "@$since" 2>/dev/null | grep -Eq "$HANG_PATTERN"
+}
+
+http_code() {
+  curl -s -m "$HEALTH_TIMEOUT" -o /dev/null -w '%{http_code}' "$1" || true
+}
+
+# --- planned stop: never reboot, and do not keep a stale down timer ---
+
+state=$(service_state)
+case "$state" in
+  active|activating) ;;
+  *)
+    rm -f "$RUN/down-since" "$RUN/logged-nogpu" "$RUN/logged-gap"
+    exit 0
+    ;;
+esac
+
+# --- what looks wrong right now (swaps and no-warm must not look like a hang) ---
+
+problem=0
+why=""
+
+code=$(http_code "$HEALTH_URL")
+if [ "$code" != 200 ]; then
+  problem=1
+  why="llama-swap /health $code"
+fi
+
+n_servers=0
+upstream_bad=0
+for pid in $(llama_server_pids); do
+  n_servers=$((n_servers + 1))
+  case $(upstream_health "$pid") in
+    fail) upstream_bad=1 ;;
+  esac
+done
+if [ "$upstream_bad" = 1 ]; then
+  problem=1
+  why="${why:+$why, }upstream llama-server /health failed"
+fi
+
+if llama_server_d_state; then
+  problem=1
+  why="${why:+$why, }llama-server thread in D state"
+fi
+
+# No model loaded: expected during a short swap/reload, or for as long as no-warm exists.
+# Without no-warm, llama-swap-warm should bring the 35B back in under a minute; 15 min
+# of nothing is a problem, but still needs hang evidence before a reboot.
+if [ "$n_servers" -eq 0 ] && [ ! -f "$NO_WARM" ]; then
+  problem=1
+  why="${why:+$why, }no llama-server running (and no no-warm)"
+fi
+
+if [ "$problem" = 0 ]; then
+  rm -f "$RUN/down-since" "$RUN/logged-nogpu" "$RUN/logged-gap"
+  exit 0
+fi
+
+[ -s "$RUN/down-since" ] || echo "$now" > "$RUN/down-since"
+down_since=$(cat "$RUN/down-since")
+down=$(( (now - down_since) / 60 ))
+[ "$down" -ge "$DOWN_MIN" ] || exit 0
+
+up=$(( $(cut -d. -f1 /proc/uptime) / 60 ))
+[ "$up" -ge "$UPTIME_MIN" ] || exit 0
+
+evidence=""
+if gpu_hang_in_log "$down_since"; then
+  evidence="amdgpu hang in the kernel log"
+fi
+if llama_server_d_state; then
+  evidence="${evidence:+$evidence, }llama-server thread in D state"
+fi
+
+if [ -z "$evidence" ]; then
+  [ -f "$RUN/logged-nogpu" ] || {
+    log "problem ($why) for $down min, $UNIT $state, no GPU hang seen: not rebooting"
+    touch "$RUN/logged-nogpu"
+  }
+  exit 0
+fi
+
+last=$(cat "$STATE/last-reboot" 2>/dev/null || echo 0)
+# last must be a number
+case "$last" in *[!0-9]*|'') last=0 ;; esac
+if [ $(( now - last )) -lt $(( GAP_H * 3600 )) ]; then
+  [ -f "$RUN/logged-gap" ] || {
+    log "GPU hang ($evidence), $why for $down min, but last auto reboot was under ${GAP_H} h ago: not rebooting"
+    touch "$RUN/logged-gap"
+  }
+  exit 0
+fi
+
+if [ "$dry" = 1 ]; then
+  log "DRYRUN: GPU hang ($evidence), $why for $down min: would reboot"
+  exit 0
+fi
+
+log "GPU hang ($evidence), $why for $down min: emergency reboot"
+echo "$now" > "$STATE/last-reboot"
+sync
+echo 1 > /proc/sys/kernel/sysrq
+echo s > /proc/sysrq-trigger; sleep 5
+echo u > /proc/sysrq-trigger; sleep 2
+echo b > /proc/sysrq-trigger
