@@ -23,9 +23,16 @@
 #   watchlist-STAMP.db.zst   the whole database (companies, events, news, model output, filings,
 #                            prices, My list), checked with quick_check. Kept: the newest 30 and
 #                            every one of the 1st of a month.
+#   history-STAMP.db.zst     since 2026-12-08: /var/lib/watchlist/history.db (option history, bars,
+#                            fundamentals; about 4.7 GB, about 1 GB compressed), made the same way
+#                            (SQLite backup function, quick_check). Compressed on the machine with
+#                            zstd -3 and 2 threads, at low CPU and disk priority, so the live
+#                            services keep their share. Same retention: the newest 30 and every 1st
+#                            of a month (about 30-40 GB on the NAS).
 # Not copied: /etc/watchlist/watchlist.env (secrets: the SEC contact, the model server key).
 # Restore: zstd -d the file, stop watchlist-worker and watchlist-web, put the file at
 # /var/lib/watchlist/watchlist.db (owner watchlist), remove watchlist.db-wal and -shm, start both.
+# The same for history-STAMP.db.zst -> /var/lib/watchlist/history.db.
 #
 # Not copied: the operator token and the Tailscale identities (secrets), the development database.
 # Restore: zstd -d the file, stop the service, put the file at /var/lib/poker/poker.db (owner
@@ -154,6 +161,18 @@ watchlist() {
   send "$ip" "sudo zstd -q -T0 -c $tmp" "$WATCH_DEST/watchlist-$STAMP.db.zst" || { on "$ip" "sudo rm -f $tmp"; return 1; }
   on "$ip" "sudo rm -f $tmp"
   thin "$WATCH_DEST" watchlist "$KEEP_WATCH" monthly
+  # history.db: the snapshot needs about 4.7 GB in /var/tmp of the machine; stop before it if less
+  # than twice that is free.
+  tmp=/var/tmp/watchlist-history-backup.db
+  size=$(on "$ip" "sudo stat -c %s /var/lib/watchlist/history.db")
+  free=$(on "$ip" "df -B1 --output=avail /var/tmp | tail -n 1")
+  if [ "$free" -lt $((size * 2)) ]; then
+    echo "  history.db: not enough free space in /var/tmp of $WATCH ($free bytes free, $size needed for the copy)"; return 1
+  fi
+  snapshot "$ip" /var/lib/watchlist/history.db "$tmp" 1
+  send "$ip" "sudo nice -n 10 ionice -c2 -n7 zstd -q -3 -T2 -c $tmp" "$WATCH_DEST/history-$STAMP.db.zst" || { on "$ip" "sudo rm -f $tmp"; return 1; }
+  on "$ip" "sudo rm -f $tmp"
+  thin "$WATCH_DEST" history "$KEEP_WATCH" monthly
 }
 
 status() {
