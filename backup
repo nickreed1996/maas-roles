@@ -18,7 +18,8 @@
 #                 newest 5 are kept), run-final.db.zst of a finished run (copied once), logs.tar.zst.
 #
 #
-# The watchlist (thinkcenter-02) goes to its own dataset, network-archive-18TB/backups/watch-list:
+# The watchlist (thinkcenter-01 since 2026-12-04; it was thinkcenter-02) goes to its own dataset,
+# network-archive-18TB/backups/watch-list:
 #   watchlist-STAMP.db.zst   the whole database (companies, events, news, model output, filings,
 #                            prices, My list), checked with quick_check. Kept: the newest 30 and
 #                            every one of the 1st of a month.
@@ -33,18 +34,34 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 NAS_HOST=${NAS_HOST:-nas}
-MAAS_HOST=${MAAS_HOST:-maas}
+# MAAS runs on this machine (lab-gateway) since 2026-12-03. The ssh alias "maas" (nick@10.10.10.2)
+# pointed at the retired MAAS VM, so the address is read with the local MAAS CLI. Cron does not put
+# /snap/bin on PATH, hence the full path.
+MAAS_CLI=${MAAS_CLI:-/snap/bin/maas}
+MAAS_PROFILE=${MAAS_PROFILE:-lg}
+LAB_DNS=${LAB_DNS:-10.10.10.2}   # fallback: the lab DNS on this machine, NAME.maas
 DEST=/mnt/network-archive-18TB/backups/battle-bots-poker
 PROD=thinkcenter-01
 EVOLVE=   # none until a new evolve host is chosen (was thinkcenter-03)
-WATCH=thinkcenter-02
+WATCH=thinkcenter-01
 WATCH_DEST=/mnt/network-archive-18TB/backups/watch-list
 KEEP_WATCH=30
 KEEP_PROD=30
 KEEP_EVOLVE=5
 STAMP=$(date +%Y%m%d-%H%M)
 
-address() { ssh -n "$MAAS_HOST" maas admin machines read hostname="$1" | jq -r '.[0].ip_addresses[0] // empty'; }
+# address NAME: the lab address (10.10.10.x) of the machine, from the local MAAS CLI; if that
+# gives nothing, from the lab DNS (NAME.maas). Empty when neither knows it.
+address() {
+  local ip=""
+  ip=$("$MAAS_CLI" "$MAAS_PROFILE" machines read hostname="$1" 2>/dev/null \
+       | jq -r --arg n "$1" '[.[]? | select(.hostname == $n) | .ip_addresses[]? | select(startswith("10.10.10."))] | .[0] // empty' 2>/dev/null) || ip=""
+  if [ -z "$ip" ]; then
+    ip=$(dig +short +time=3 +tries=1 @"$LAB_DNS" "$1.maas" A 2>/dev/null | grep -E '^10\.10\.10\.[0-9]+$' | head -n 1) || ip=""
+    [ -z "$ip" ] || echo "note: MAAS gave no address for $1; the lab DNS has $1.maas = $ip" >&2
+  fi
+  printf '%s' "$ip"
+}
 # No options that skip the host key check.
 on() { local ip=$1; shift; ssh -n -o BatchMode=yes -o ConnectTimeout=10 "ubuntu@$ip" "$@"; }
 nas() { ssh -n -o BatchMode=yes -o ConnectTimeout=10 "$NAS_HOST" "$@"; }
